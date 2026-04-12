@@ -38,7 +38,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("mic_server")
 
-REALTIME_URL = "wss://api.openai.com/v1/realtime?model=gpt-4o-transcribe"
+REALTIME_URL = "wss://api.openai.com/v1/realtime?model=gpt-realtime-1.5"
 SAMPLE_RATE = 24000  # Realtime API requires 24kHz
 BLOCK_SIZE = 2400  # 100ms chunks at 24kHz
 
