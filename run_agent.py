@@ -136,15 +136,8 @@ def main():
 
             # Check for "terminate" voice command
             if listener.terminate_requested:
-                logger.info("[agent] Terminating...")
-                executor.stop()
-                listener.stop()
-                # Do NOT disconnect the robot — that sends zero-torque and
-                # the robot collapses. Keep the balance policy running.
-                input("Agent terminated, press enter to exit "
-                      "(WARNING: Ensure robot is secured in harness)...")
-                robot.disconnect()
-                return
+                logger.info("[agent] Terminate voice command received")
+                break
 
             # Gather observations
             frame = robot.get_camera_frame()
@@ -175,12 +168,17 @@ def main():
 
     except KeyboardInterrupt:
         pass
-    finally:
-        logger.info("Shutting down...")
-        executor.stop()
-        listener.stop()
-        robot.disconnect()
-        logger.info("Shutdown complete")
+
+    # Stop agent logic but keep the robot standing
+    logger.info("Stopping agent...")
+    executor.stop()
+    listener.stop()
+
+    # Wait for user to secure robot before killing the balance policy
+    input("\nSecure robot in harness, then press ENTER to disconnect "
+          "(WARNING: robot will collapse)...")
+    robot.disconnect()
+    logger.info("Shutdown complete")
 
 
 if __name__ == "__main__":
