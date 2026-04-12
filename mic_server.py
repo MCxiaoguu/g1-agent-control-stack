@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Remote microphone server for the G1 agent.
 
-Captures audio from the local microphone, transcribes via OpenAI Whisper,
-and serves transcripts over HTTP for the G1 agent to fetch.
+Uses OpenAI Realtime API for streaming transcription with built-in VAD
+and noise reduction. Serves transcripts over HTTP for the G1 agent to fetch.
 
 Usage:
     OPENAI_API_KEY=sk-... python mic_server.py [--port 8089]
@@ -11,14 +11,18 @@ Endpoints:
     GET  /transcript  — returns and clears transcript buffer
     POST /mute        — pauses recording for N seconds
     GET  /health      — liveness check
+
+Dependencies (Mac):
+    pip install sounddevice numpy websockets
 """
 
 import argparse
-import io
+import asyncio
+import base64
 import json
 import logging
 import os
-import struct
+import queue
 import sys
 import threading
 import time
@@ -26,7 +30,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import numpy as np
 import sounddevice as sd
-from openai import OpenAI
+import websockets
 
 logging.basicConfig(
     level=logging.INFO,
@@ -34,81 +38,61 @@ logging.basicConfig(
 )
 logger = logging.getLogger("mic_server")
 
-
-def _encode_wav(audio_float32: np.ndarray, sample_rate: int) -> bytes:
-    """Encode float32 mono audio to a WAV byte string."""
-    pcm_int16 = np.clip(audio_float32 * 32767, -32768, 32767).astype(np.int16)
-    raw = pcm_int16.tobytes()
-    header = struct.pack(
-        "<4sI4s4sIHHIIHH4sI",
-        b"RIFF",
-        36 + len(raw),
-        b"WAVE",
-        b"fmt ",
-        16,
-        1,  # PCM
-        1,  # mono
-        sample_rate,
-        sample_rate * 2,
-        2,
-        16,
-        b"data",
-        len(raw),
-    )
-    return header + raw
+REALTIME_URL = "wss://api.openai.com/v1/realtime?model=gpt-4o-transcribe"
+SAMPLE_RATE = 24000  # Realtime API requires 24kHz
+BLOCK_SIZE = 2400  # 100ms chunks at 24kHz
 
 
 class MicApp:
-    """Captures audio, transcribes via Whisper, buffers transcripts."""
+    """Streams audio to OpenAI Realtime API, buffers transcripts."""
 
-    def __init__(
-        self,
-        openai_api_key: str,
-        chunk_duration: float = 3.0,
-        sample_rate: int = 16000,
-        silence_threshold: float = 0.01,
-    ):
-        self._client = OpenAI(api_key=openai_api_key)
-        self._chunk_duration = chunk_duration
-        self._sample_rate = sample_rate
-        self._silence_threshold = silence_threshold
+    def __init__(self, openai_api_key: str):
+        self._api_key = openai_api_key
+        self._audio_queue: queue.Queue[bytes] = queue.Queue()
 
         self._transcript: list[list] = []  # [[timestamp, text], ...]
         self._transcript_lock = threading.Lock()
         self._epoch = time.monotonic()
 
         self._terminate_requested = False
-        self._stop_event = threading.Event()
-        self._thread: threading.Thread | None = None
+        self._stop = False
 
         self._mute_until: float = 0.0
         self._mute_lock = threading.Lock()
 
+        self._stream: sd.InputStream | None = None
+        self._thread: threading.Thread | None = None
+
     def start(self) -> None:
-        self._stop_event.clear()
-        self._thread = threading.Thread(
-            target=self._recording_loop, daemon=True, name="mic-recorder"
+        self._stop = False
+
+        # Start audio input stream (callback-based, continuous)
+        self._stream = sd.InputStream(
+            samplerate=SAMPLE_RATE,
+            channels=1,
+            dtype="int16",
+            blocksize=BLOCK_SIZE,
+            callback=self._audio_callback,
         )
+        self._stream.start()
+        logger.info("Audio stream started (%dHz, %d-sample blocks)", SAMPLE_RATE, BLOCK_SIZE)
+
+        # Start async thread for WebSocket
+        self._thread = threading.Thread(target=self._run_async, daemon=True, name="realtime-ws")
         self._thread.start()
-        logger.info(
-            "Recording started (chunk=%.1fs, sr=%d, threshold=%.3f)",
-            self._chunk_duration,
-            self._sample_rate,
-            self._silence_threshold,
-        )
 
     def stop(self) -> None:
-        self._stop_event.set()
+        self._stop = True
+        if self._stream is not None:
+            self._stream.stop()
+            self._stream.close()
+            self._stream = None
         if self._thread is not None:
             self._thread.join(timeout=5.0)
             self._thread = None
-        logger.info("Recording stopped")
+        logger.info("Stopped")
 
     def flush_transcript(self) -> tuple[list[list], bool]:
-        """Atomically return and clear transcript buffer.
-
-        Returns (entries, terminate_requested).
-        """
         with self._transcript_lock:
             result = list(self._transcript)
             self._transcript.clear()
@@ -124,60 +108,102 @@ class MicApp:
         with self._mute_lock:
             return time.monotonic() < self._mute_until
 
-    def _recording_loop(self) -> None:
-        num_samples = int(self._chunk_duration * self._sample_rate)
+    def _audio_callback(self, indata, frames, time_info, status):
+        """Called by sounddevice for each audio block. Enqueues raw PCM."""
+        if status:
+            logger.warning("Audio status: %s", status)
+        if not self._is_muted():
+            self._audio_queue.put(bytes(indata))
 
-        while not self._stop_event.is_set():
-            if self._is_muted():
-                time.sleep(0.2)
-                continue
+    def _run_async(self) -> None:
+        asyncio.run(self._websocket_loop())
 
+    async def _websocket_loop(self) -> None:
+        """Connect to Realtime API, reconnect on failure."""
+        while not self._stop:
             try:
-                audio = sd.rec(
-                    num_samples,
-                    samplerate=self._sample_rate,
-                    channels=1,
-                    dtype="float32",
-                    blocking=True,
-                )
+                logger.info("Connecting to OpenAI Realtime API...")
+                async with websockets.connect(
+                    REALTIME_URL,
+                    additional_headers={
+                        "Authorization": f"Bearer {self._api_key}",
+                        "OpenAI-Beta": "realtime=v1",
+                    },
+                ) as ws:
+                    # Wait for session.created
+                    event = json.loads(await ws.recv())
+                    if event.get("type") == "session.created":
+                        logger.info("Realtime session created")
+
+                    # Configure session for transcription with VAD + noise reduction
+                    await ws.send(json.dumps({
+                        "type": "session.update",
+                        "session": {
+                            "input_audio_transcription": {
+                                "model": "gpt-4o-transcribe",
+                                "language": "en",
+                            },
+                            "turn_detection": {
+                                "type": "server_vad",
+                                "threshold": 0.5,
+                                "prefix_padding_ms": 300,
+                                "silence_duration_ms": 500,
+                            },
+                            "input_audio_noise_reduction": {
+                                "type": "near_field",
+                            },
+                        },
+                    }))
+
+                    # Run send and receive concurrently
+                    await asyncio.gather(
+                        self._send_audio(ws),
+                        self._receive_events(ws),
+                    )
             except Exception:
-                logger.warning("Audio recording failed", exc_info=True)
-                time.sleep(1.0)
-                continue
+                if not self._stop:
+                    logger.warning("WebSocket disconnected, reconnecting in 2s...", exc_info=True)
+                    await asyncio.sleep(2)
 
-            if self._stop_event.is_set():
-                break
-
-            rms = np.sqrt(np.mean(audio**2))
-            if rms < self._silence_threshold:
-                continue
-
+    async def _send_audio(self, ws) -> None:
+        """Read audio from queue, base64-encode, send to WebSocket."""
+        loop = asyncio.get_event_loop()
+        while not self._stop:
             try:
-                wav_bytes = _encode_wav(audio.squeeze(), self._sample_rate)
-                wav_file = io.BytesIO(wav_bytes)
-                wav_file.name = "audio.wav"
-
-                result = self._client.audio.transcriptions.create(
-                    model="whisper-1",
-                    file=wav_file,
+                data = await loop.run_in_executor(
+                    None, lambda: self._audio_queue.get(timeout=0.1)
                 )
-                text = result.text.strip()
-            except Exception:
-                logger.warning("Whisper transcription failed", exc_info=True)
+                encoded = base64.b64encode(data).decode()
+                await ws.send(json.dumps({
+                    "type": "input_audio_buffer.append",
+                    "audio": encoded,
+                }))
+            except queue.Empty:
                 continue
 
-            if not text:
-                continue
+    async def _receive_events(self, ws) -> None:
+        """Receive transcription events from WebSocket."""
+        async for message in ws:
+            event = json.loads(message)
+            event_type = event.get("type", "")
 
-            logger.info('[whisper] "%s"', text)
+            if event_type == "conversation.item.input_audio_transcription.completed":
+                text = event.get("transcript", "").strip()
+                if not text:
+                    continue
 
-            if "terminate" in text.lower():
-                self._terminate_requested = True
-                logger.info("Terminate keyword detected")
+                logger.info('[transcription] "%s"', text)
 
-            with self._transcript_lock:
-                rel_time = time.monotonic() - self._epoch
-                self._transcript.append([rel_time, text])
+                if "terminate" in text.lower():
+                    self._terminate_requested = True
+                    logger.info("Terminate keyword detected")
+
+                with self._transcript_lock:
+                    rel_time = time.monotonic() - self._epoch
+                    self._transcript.append([rel_time, text])
+
+            elif event_type == "error":
+                logger.error("Realtime API error: %s", event.get("error", {}))
 
 
 class MicHandler(BaseHTTPRequestHandler):
@@ -223,26 +249,19 @@ class MicHandler(BaseHTTPRequestHandler):
             self.send_error(404)
 
     def log_message(self, format, *args):
-        # Suppress default stderr logging, use our logger instead
         pass
 
 
 def main():
     parser = argparse.ArgumentParser(description="Remote mic server for G1 agent")
     parser.add_argument("--port", type=int, default=8089)
-    parser.add_argument("--chunk-duration", type=float, default=3.0)
-    parser.add_argument("--silence-threshold", type=float, default=0.01)
     args = parser.parse_args()
 
     api_key = os.environ.get("OPENAI_API_KEY")
     if not api_key:
         sys.exit("Error: OPENAI_API_KEY environment variable not set")
 
-    app = MicApp(
-        openai_api_key=api_key,
-        chunk_duration=args.chunk_duration,
-        silence_threshold=args.silence_threshold,
-    )
+    app = MicApp(openai_api_key=api_key)
     app.start()
 
     server = HTTPServer(("0.0.0.0", args.port), MicHandler)

@@ -246,6 +246,7 @@ class RemoteVoiceListener:
             if entries:
                 with self._transcript_lock:
                     for _ts, text in entries:
+                        logger.info('[asr] Received command "%s"', text)
                         rel_time = time.monotonic() - self._epoch
                         self._transcript.append((rel_time, text))
 

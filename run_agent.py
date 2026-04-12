@@ -75,6 +75,10 @@ def main():
         format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
         force=True,
     )
+    # Suppress noisy loggers — only show __main__ and voice/agent/actions
+    for name in ["httpx", "openai", "google", "urllib3", "cyclonedds",
+                  "lerobot", "unitree_sdk2py", "httpcore"]:
+        logging.getLogger(name).setLevel(logging.WARNING)
 
     # Validate environment variables
     openai_key = os.environ.get("OPENAI_API_KEY")
@@ -117,6 +121,10 @@ def main():
         shutdown_requested = True
 
     signal.signal(signal.SIGINT, handle_signal)
+
+    # Wait for user to unhook robot from harness
+    input("\nAll systems ready. Unhook robot from harness, then press ENTER to start agent...")
+    logger.info("Agent starting")
 
     # --- Main replan loop ---
     try:
