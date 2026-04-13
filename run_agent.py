@@ -111,7 +111,10 @@ def main():
 
     # --- Phase 4: Create action executor ---
     executor = ActionExecutor(robot)
-    action_duration = args.replan_time + 2.0
+    # Action duration must outlast the Gemini API call (~5s) so the current action
+    # keeps running until the next decision arrives. It's always cancelled early by
+    # the next submit(), so this is just a safety timeout.
+    action_duration = 15.0
 
     # Graceful shutdown on SIGINT
     shutdown_requested = False
