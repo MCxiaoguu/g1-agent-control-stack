@@ -119,18 +119,20 @@ class VoiceListener:
 
 
 class RemoteVoiceListener:
-    """Fetches raw audio from a remote mic server instead of recording locally.
+    """Fetches complete speech turns from a remote mic server.
 
     Drop-in replacement for VoiceListener with the same public API.
-    The remote server (mic_server.py) handles audio capture and resampling.
+    The remote server (mic_server.py) handles audio capture, VAD, and
+    turn detection. Each poll either returns a complete utterance or nothing.
     """
 
-    def __init__(self, server_url: str, poll_interval: float = 1.0):
+    def __init__(self, server_url: str, poll_interval: float = 0.5):
         self._server_url = server_url.rstrip("/")
         self._poll_interval = poll_interval
 
-        self._audio_buffer = bytearray()
-        self._audio_lock = threading.Lock()
+        # Stores the most recent complete turn (WAV bytes), consumed once by flush_audio
+        self._pending_turn: bytes = b""
+        self._turn_lock = threading.Lock()
 
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -151,13 +153,14 @@ class RemoteVoiceListener:
         logger.info("RemoteVoiceListener stopped")
 
     def flush_audio(self) -> bytes:
-        """Atomically read and clear the audio buffer. Returns WAV bytes, or b'' if empty."""
-        with self._audio_lock:
-            pcm_data = bytes(self._audio_buffer)
-            self._audio_buffer.clear()
-        if not pcm_data:
-            return b""
-        return _encode_wav_from_pcm16(pcm_data, sample_rate=16000)
+        """Return the latest complete speech turn as WAV bytes, or b'' if none.
+
+        Consumed once — a second call returns b'' until a new turn arrives.
+        """
+        with self._turn_lock:
+            turn = self._pending_turn
+            self._pending_turn = b""
+            return turn
 
     def mute(self, seconds: float) -> None:
         """Tell the remote server to pause recording."""
@@ -184,10 +187,12 @@ class RemoteVoiceListener:
                 self._stop_event.wait(self._poll_interval)
                 continue
 
-            # Strip the 44-byte WAV header, accumulate raw PCM
+            # Server returns WAV with data only when a complete turn exists.
+            # Header-only (44 bytes) means no turn ready.
             if len(wav_bytes) > 44:
-                raw_pcm = wav_bytes[44:]
-                with self._audio_lock:
-                    self._audio_buffer.extend(raw_pcm)
+                with self._turn_lock:
+                    self._pending_turn = wav_bytes
+                logger.info("[remote] Received complete speech turn (%.1f KB)",
+                            len(wav_bytes) / 1024)
 
             self._stop_event.wait(self._poll_interval)

@@ -14,13 +14,13 @@ import logging
 import os
 import signal
 import sys
+import threading
 import time
 
 from actions import (
     Action,
     ActionExecutor,
     RotateAction,
-    SpeakAction,
     StopAction,
     WalkAction,
 )
@@ -30,20 +30,42 @@ from voice import VoiceListener
 
 logger = logging.getLogger(__name__)
 
+_speak_thread: threading.Thread | None = None
 
-def build_action(tool_name: str, tool_args: dict, voice_listener: VoiceListener) -> Action:
-    """Map a Gemini tool call to an Action instance."""
-    if tool_name == "walk":
+
+def build_motion_action(motion: str) -> Action:
+    """Map a motion string from the act() tool to an Action instance."""
+    if motion == "walk":
         return WalkAction()
-    elif tool_name == "rotate":
-        return RotateAction(direction=tool_args.get("direction", "left"))
-    elif tool_name == "speak":
-        return SpeakAction(text=tool_args.get("text", ""), voice_listener=voice_listener)
-    elif tool_name == "stop":
+    elif motion == "rotate_left":
+        return RotateAction(direction="left")
+    elif motion == "rotate_right":
+        return RotateAction(direction="right")
+    elif motion == "stop":
         return StopAction()
     else:
-        logger.warning("Unknown tool '%s', defaulting to stop", tool_name)
+        logger.warning("Unknown motion '%s', defaulting to stop", motion)
         return StopAction()
+
+
+def speak_in_background(robot: RobotInterface, text: str, listener) -> None:
+    """Fire-and-forget TTS in a background thread. Skips if already speaking."""
+    global _speak_thread
+    if _speak_thread is not None and _speak_thread.is_alive():
+        logger.debug("Skipping speech, previous utterance still playing")
+        return
+
+    def _do_speak():
+        try:
+            listener.mute(10.0)
+            duration = robot.speak(text)
+            if duration > 0:
+                listener.mute(duration + 1.0)
+        except Exception:
+            logger.warning("Background speech failed", exc_info=True)
+
+    _speak_thread = threading.Thread(target=_do_speak, daemon=True, name="speak-bg")
+    _speak_thread.start()
 
 
 def main():
@@ -111,10 +133,11 @@ def main():
 
     # --- Phase 4: Create action executor ---
     executor = ActionExecutor(robot)
-    # Action duration must outlast the Gemini API call (~5s) so the current action
-    # keeps running until the next decision arrives. It's always cancelled early by
-    # the next submit(), so this is just a safety timeout.
     action_duration = 15.0
+
+    # Agent state — persistent across cycles
+    agent_objective = "Await instruction"
+    agent_memory = ""
 
     # Graceful shutdown on SIGINT
     shutdown_requested = False
@@ -143,19 +166,32 @@ def main():
 
             # Query Gemini for next action
             try:
-                tool_name, tool_args, scene = agent.get_action(frame, audio_bytes)
-                action_str = tool_name if not tool_args else f"{tool_name}({tool_args})"
-                if scene:
-                    logger.info('[agent] Saw "%s", took action %s', scene, action_str)
-                else:
-                    logger.info("[agent] Took action %s", action_str)
+                result = agent.get_action(frame, audio_bytes, agent_objective, agent_memory)
             except Exception:
                 logger.exception("Unexpected error in agent.get_action")
-                tool_name, tool_args = "stop", {}
+                result = {"motion": "stop", "speech": None, "memory": None, "objective": None}
 
-            # Execute the action
-            action = build_action(tool_name, tool_args, listener)
-            executor.submit(action, duration=action_duration)
+            # Update persistent state (empty strings treated as no-update)
+            if result["memory"] and result["memory"].strip():
+                agent_memory = result["memory"][:2000]
+            if result["objective"] and result["objective"].strip():
+                agent_objective = result["objective"][:500]
+
+            # Log the cycle
+            speech_preview = repr(result["speech"][:60]) if result["speech"] else "None"
+            logger.info(
+                "[agent] motion=%s | speech=%s | obj=%s | mem=%d chars",
+                result["motion"], speech_preview,
+                repr(agent_objective[:60]), len(agent_memory),
+            )
+
+            # Dispatch motion
+            motion_action = build_motion_action(result["motion"])
+            executor.submit(motion_action, duration=action_duration)
+
+            # Dispatch speech concurrently
+            if result["speech"] and result["speech"].strip():
+                speak_in_background(robot, result["speech"], listener)
 
             # Sleep until next replan (in small increments for responsiveness)
             elapsed = time.monotonic() - cycle_start
