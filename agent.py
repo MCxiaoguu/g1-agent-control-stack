@@ -9,7 +9,7 @@ logger = logging.getLogger(__name__)
 SYSTEM_PROMPT = """\
 You are an autonomous Unitree G1 humanoid robot with a head camera and microphone.
 
-Each observation contains a camera image and recent voice transcripts. Respond with:
+Each observation contains a camera image and audio from a microphone. Respond with:
 1. What you see (3-5 words).
 2. Exactly ONE tool call.
 
@@ -83,7 +83,7 @@ def _build_tools():
 class GeminiAgent:
     """Manages an ongoing Gemini conversation with vision and function calling."""
 
-    def __init__(self, gemini_api_key: str, model: str = "gemini-3.1-flash-lite-preview"):
+    def __init__(self, gemini_api_key: str, model: str = "gemini-robotics-er-1.6-preview"):
         self._api_key = gemini_api_key
         self._model_name = model
         self._client = None
@@ -113,7 +113,7 @@ class GeminiAgent:
     def get_action(
         self,
         camera_frame: np.ndarray | None,
-        transcript: list[tuple[float, str]],
+        audio_bytes: bytes,
     ) -> tuple[str, dict[str, Any], str]:
         """Send an observation to Gemini and return (tool_name, tool_args, scene_description).
 
@@ -127,8 +127,11 @@ class GeminiAgent:
         if camera_frame is not None:
             parts.append(self._encode_frame(camera_frame))
 
-        # Transcript text
-        parts.append(types.Part.from_text(text=self._format_transcript(transcript)))
+        # Audio input
+        if audio_bytes and len(audio_bytes) > 44:
+            parts.append(types.Part.from_bytes(data=audio_bytes, mime_type="audio/wav"))
+        else:
+            parts.append(types.Part.from_text(text="[Observation] No voice input detected."))
 
         try:
             response = self._chat.send_message(parts)
@@ -166,12 +169,3 @@ class GeminiAgent:
 
         return types.Part.from_bytes(data=jpeg_bytes.tobytes(), mime_type="image/jpeg")
 
-    def _format_transcript(self, transcript: list[tuple[float, str]]) -> str:
-        """Format transcript entries as timestamped text."""
-        if not transcript:
-            return "[Observation] No voice input detected."
-
-        lines = ["[Observation] Voice input:"]
-        for rel_time, text in transcript:
-            lines.append(f"  [{rel_time:.1f}s] {text}")
-        return "\n".join(lines)

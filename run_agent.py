@@ -2,10 +2,10 @@
 """G1 Agent: LLM-controlled humanoid robot.
 
 Usage:
-    python run_agent.py [--replan-time 2.0] [--model gemini-3.1-flash-lite-preview]
+    python run_agent.py [--replan-time 2.0] [--model gemini-robotics-er-1.6-preview]
 
 Environment variables:
-    OPENAI_API_KEY   - For Whisper transcription
+    OPENAI_API_KEY   - For TTS (text-to-speech)
     GEMINI_API_KEY   - For Gemini agent
 """
 
@@ -53,8 +53,8 @@ def main():
         help="Seconds between replan cycles (default: 2.0)",
     )
     parser.add_argument(
-        "--model", type=str, default="gemini-3.1-flash-lite-preview",
-        help="Gemini model name (default: gemini-3.1-flash-lite-preview)",
+        "--model", type=str, default="gemini-robotics-er-1.6-preview",
+        help="Gemini model name (default: gemini-robotics-er-1.6-preview)",
     )
     parser.add_argument(
         "--log-level", type=str, default="INFO",
@@ -100,7 +100,7 @@ def main():
         from voice import RemoteVoiceListener
         listener = RemoteVoiceListener(server_url=args.mic_server)
     else:
-        listener = VoiceListener(openai_api_key=openai_key)
+        listener = VoiceListener()
     listener.start()
     logger.info("Voice listener started")
 
@@ -137,18 +137,13 @@ def main():
         while not shutdown_requested:
             cycle_start = time.monotonic()
 
-            # Check for "terminate" voice command
-            if listener.terminate_requested:
-                logger.info("[agent] Terminate voice command received")
-                break
-
             # Gather observations
             frame = robot.get_camera_frame()
-            transcript = listener.flush_transcript()
+            audio_bytes = listener.flush_audio()
 
             # Query Gemini for next action
             try:
-                tool_name, tool_args, scene = agent.get_action(frame, transcript)
+                tool_name, tool_args, scene = agent.get_action(frame, audio_bytes)
                 action_str = tool_name if not tool_args else f"{tool_name}({tool_args})"
                 if scene:
                     logger.info('[agent] Saw "%s", took action %s', scene, action_str)
@@ -166,7 +161,7 @@ def main():
             elapsed = time.monotonic() - cycle_start
             remaining = max(0, args.replan_time - elapsed)
             deadline = time.monotonic() + remaining
-            while time.monotonic() < deadline and not shutdown_requested and not listener.terminate_requested:
+            while time.monotonic() < deadline and not shutdown_requested:
                 time.sleep(0.1)
 
     except KeyboardInterrupt:
