@@ -25,6 +25,7 @@ from actions import (
     WalkAction,
 )
 from agent import GeminiAgent
+from logger import DashboardServer
 from robot_interface import RobotInterface
 from voice import VoiceListener
 
@@ -131,7 +132,12 @@ def main():
     agent.initialize()
     logger.info("Gemini agent initialized")
 
-    # --- Phase 4: Create action executor ---
+    # --- Phase 4: Start live dashboard ---
+    dashboard = DashboardServer()
+    dashboard.start()
+    logger.info("Dashboard started at http://0.0.0.0:8080")
+
+    # --- Phase 5: Create action executor ---
     executor = ActionExecutor(robot)
     action_duration = 15.0
 
@@ -183,6 +189,14 @@ def main():
                 "[agent] motion=%s | speech=%s | obj=%s | mem=%d chars",
                 result["motion"], speech_preview,
                 repr(agent_objective[:60]), len(agent_memory),
+            )
+
+            # Push state to dashboard
+            dashboard.update_state(
+                motion=result["motion"],
+                objective=agent_objective,
+                memory=agent_memory,
+                speech=result.get("speech"),
             )
 
             # Dispatch motion

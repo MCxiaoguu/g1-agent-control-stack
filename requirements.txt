@@ -3,3 +3,4 @@ openai>=1.0.0
 sounddevice>=0.5.0
 numpy
 opencv-python
+aiohttp>=3.9.0
