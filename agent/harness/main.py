@@ -15,10 +15,11 @@ import signal
 import sys
 
 from agent.high_level.memory import Memory, MemoryIO
-from agent.high_level.planner import GeminiAgent
+from agent.high_level.planner import HighLevelPlanner
 from agent.interaction.robot_interface import RobotInterface
 from agent.interaction.ros_bridge import RosBridge
 from agent.low_level.executor import ActionExecutor
+from agent.low_level.low_level_agent import LowLevelAgent
 from agent.low_level.monitor import Monitor
 from agent.harness.loop import ReplanLoop
 from agent.harness.voice import RemoteVoiceListener, VoiceListener
@@ -62,9 +63,13 @@ def main() -> None:
     listener.start()
     logger.info("Voice listener started")
 
-    agent = GeminiAgent(gemini_api_key=gemini_key, model=args.model)
-    agent.initialize()
-    logger.info("Gemini agent initialized")
+    planner = HighLevelPlanner(gemini_api_key=gemini_key, model=args.model)
+    planner.initialize()
+    logger.info("High-level planner initialized")
+
+    low_level = LowLevelAgent(gemini_api_key=gemini_key, model=args.model)
+    low_level.initialize()
+    logger.info("Low-level agent initialized")
 
     dashboard = DashboardServer()
     dashboard.start()
@@ -80,7 +85,8 @@ def main() -> None:
     memory = Memory(io=memory_io)
 
     loop = ReplanLoop(
-        agent=agent,
+        planner=planner,
+        low_level=low_level,
         executor=executor,
         robot=robot,
         listener=listener,

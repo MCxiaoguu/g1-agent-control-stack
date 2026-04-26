@@ -1,22 +1,24 @@
-"""Two-speed coordinator: slow high-level planner, fast low-level executor+monitor.
+"""Two-level coordinator: high-level planner decomposes into subtasks,
+low-level agent executes each with atomic motions.
 
-High-level: queries the planner, which returns EITHER a motion OR speech (never both).
-  - Motion: submitted to executor, high-level blocks until done/failed/timeout.
-    On failure, control returns to planner immediately (which may then choose to speak).
-  - Speech: played synchronously, then back to the top of the loop.
+High-level: queries the planner, which returns EITHER a subtask OR speech.
+  - Subtask: handed to execute_subtask(), which runs the low-level agent loop.
+  - Speech: played synchronously, then back to the top of the plan loop.
 
-Low-level: runs at ~50ms inside the executor thread. Executes the action while
-    the monitor polls robot state. Signals back via a per-submission ActionHandle.
+Low-level: given a subtask, picks motions (walk/rotate/stop) each cycle.
+  Signals done when subtask is complete, or returns failed/preempted.
 """
 
 import logging
 import time
 
 from agent.high_level.memory import Memory, SlamSnapshot
-from agent.high_level.planner import GeminiAgent
+from agent.high_level.planner import HighLevelPlanner
+from agent.high_level.task import Subtask
 from agent.interaction.robot_interface import RobotInterface
 from agent.interaction.ros_bridge import RosBridge
 from agent.low_level.executor import ActionExecutor
+from agent.low_level.low_level_agent import LowLevelAgent
 from agent.low_level.monitor import ActionStatus
 from agent.logger import DashboardServer
 
@@ -27,7 +29,8 @@ class ReplanLoop:
 
     def __init__(
         self,
-        agent: GeminiAgent,
+        planner: HighLevelPlanner,
+        low_level: LowLevelAgent,
         executor: ActionExecutor,
         robot: RobotInterface,
         listener,
@@ -36,8 +39,10 @@ class ReplanLoop:
         dashboard: DashboardServer,
         replan_interval: float = 5.0,
         action_duration: float = 15.0,
+        subtask_timeout: float = 60.0,
     ):
-        self._agent = agent
+        self._planner = planner
+        self._low_level = low_level
         self._executor = executor
         self._robot = robot
         self._listener = listener
@@ -46,14 +51,14 @@ class ReplanLoop:
         self._dashboard = dashboard
         self._replan_interval = replan_interval
         self._action_duration = action_duration
+        self._subtask_timeout = subtask_timeout
         self._shutdown = False
 
     def run(self) -> None:
-        logger.info("ReplanLoop starting (high-level every %.1fs, low-level ~50ms)",
-                    self._replan_interval)
+        logger.info("ReplanLoop starting")
         try:
             while not self._shutdown:
-                self.high_level_cycle()
+                self._plan_cycle()
         except KeyboardInterrupt:
             pass
 
@@ -63,56 +68,74 @@ class ReplanLoop:
         self._listener.stop()
         self._ros_bridge.stop()
 
-    def high_level_cycle(self) -> None:
-        # 0. Refresh SLAM in memory from ROS bridge
-        pose = self._ros_bridge.get_pose()
-        map_summary = self._ros_bridge.get_map_summary()
-        self._memory.update("slam", SlamSnapshot(
-            x=pose["x"], y=pose["y"], yaw=pose["yaw"],
-            map_summary=map_summary,
-        ))
+    # --- high-level: subtask XOR speech ---
 
-        # 1. Observe
-        frame = self._robot.get_camera_frame()
+    def _plan_cycle(self) -> None:
+        self._refresh_slam()
         audio_bytes = self._listener.flush_audio()
         memory_text = self._memory.to_prompt_text()
+        conversation = self._memory.get("conversation")
 
-        # 2. Decide — planner returns EITHER motion OR speech, not both
-        try:
-            result = self._agent.get_action(
+        result = self._planner.get_plan(
+            memory_text=memory_text,
+            audio_bytes=audio_bytes,
+            conversation=conversation,
+        )
+
+        if result.objective and result.objective.strip():
+            self._memory.update("objective", result.objective.strip()[:500])
+
+        if result.speech and result.speech.strip():
+            self._memory.update("conversation", {"role": "model", "text": result.speech})
+            self._do_speak(result.speech)
+            self._push_dashboard(motion="stop", speech=result.speech)
+        elif result.subtask:
+            outcome = self._execute_subtask(result.subtask)
+            self._memory.update("subtask_outcome", (result.subtask.description, outcome))
+            self._push_dashboard(motion="stop", speech=None)
+
+    # --- low-level: motion + done flag ---
+
+    def _execute_subtask(self, subtask: Subtask) -> str:
+        self._memory.update("current_subtask", subtask)
+        self._memory.update("status", "executing_subtask")
+        deadline = time.monotonic() + self._subtask_timeout
+
+        while not self._shutdown and time.monotonic() < deadline:
+            self._refresh_slam()
+            frame = self._robot.get_camera_frame()
+            memory_text = self._memory.to_prompt_text()
+
+            result = self._low_level.get_action(
+                subtask=subtask.description,
                 frame=frame,
-                audio_bytes=audio_bytes,
                 memory_text=memory_text,
             )
-        except Exception:
-            logger.exception("get_action failed, defaulting to stop")
-            #TODO: probably speak back as well. e.g. "Oops somethign went wrong, I'll stop here for now."
-            result = {"motion": "stop", "speech": None, "objective": None}
 
-        # 3. Update objective if planner changed it
-        if result.get("objective") and result["objective"].strip():
-            self._memory.update("objective", result["objective"].strip()[:500])
+            if result.get("done"):
+                self._memory.update("status", "idle")
+                return "done"
 
-        # 4. Dispatch — either act or speak
-        if result.get("speech") and result["speech"].strip():
-            self._do_speak(result["speech"])
-            self._push_dashboard(motion="stop", speech=result["speech"])
-        else:
             motion = result.get("motion", "stop")
             outcome = self._do_action(motion)
-            self._memory.update("action", (motion, outcome)) #TODO: whether to explicit mention the failed outcome.
+            self._memory.update("action", (motion, outcome))
             self._push_dashboard(motion=motion, speech=None)
-            if outcome == "failed": #force to start the next loop. 
-                #this might get confusing, since the return here actually forces this loop to stop and continue to the next, not stopping the entire loop.
-                return 
+
+            if outcome == "failed":
+                self._memory.update("status", "idle")
+                return "failed"
+
+        self._memory.update("status", "idle")
+        logger.warning("Subtask timed out: %s", subtask.description)
+        return "timeout"
+
+    # --- shared helpers (unchanged from original) ---
 
     def _do_action(self, motion: str) -> str:
-        """Submit motion to executor, block until done/failed/timeout. Returns outcome."""
         handle = self._executor.submit_motion(motion, duration=self._action_duration)
         finished = handle.done.wait(timeout=self._replan_interval)
 
         if not finished:
-            logger.debug("Replan timer expired, action still running")
             return "success"
 
         if handle.status == ActionStatus.FAILED:
@@ -122,11 +145,18 @@ class ReplanLoop:
         return "success"
 
     def _do_speak(self, text: str) -> None:
-        """Speak synchronously — mutes listener, plays TTS, unmutes."""
-        self._listener.mute(10.0) #TODO: better way to handle this? e.g. if TTS is still playing after 10s, we might cut it off.
+        self._listener.mute(10.0)
         duration = self._robot.speak(text)
         if duration > 0:
             self._listener.mute(duration + 1.0)
+
+    def _refresh_slam(self) -> None:
+        pose = self._ros_bridge.get_pose()
+        map_summary = self._ros_bridge.get_map_summary()
+        self._memory.update("slam", SlamSnapshot(
+            x=pose["x"], y=pose["y"], yaw=pose["yaw"],
+            map_summary=map_summary,
+        ))
 
     def _push_dashboard(self, motion: str, speech: str | None) -> None:
         self._dashboard.update_state(

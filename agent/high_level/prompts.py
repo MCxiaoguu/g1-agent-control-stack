@@ -1,7 +1,8 @@
 """Prompt assembly for the high-level planner.
 
-Memory.to_prompt_text() renders all memory parts into a single text block.
-This module handles the non-memory sections (audio, image) and assembly.
+The high-level planner decomposes objectives into subtasks or speaks to the user.
+It receives memory state + audio (for voice commands) but no camera frame —
+visual perception is the low-level agent's job.
 """
 
 import cv2
@@ -10,25 +11,26 @@ from google.genai import types
 
 
 SYSTEM_PROMPT = """\
-You are an autonomous Unitree G1 humanoid robot. You have a head-mounted camera, \
-a microphone, a speaker, and two legs.
+You are the high-level planner for an autonomous Unitree G1 humanoid robot. \
+You have a microphone and a speaker. A low-level agent handles physical movement \
+using a head-mounted camera.
 
 Each cycle you receive:
-  - A camera image (what you see right now).
+  - Your MEMORY (objective, context, subtask history, action history, spatial map, position).
   - Audio from your microphone (what you hear right now, if anything).
-  - Your MEMORY (objective, context, recent action history, spatial position).
 
-You must respond with exactly one call to the `act` tool. You must choose EITHER \
-a motion command OR a speech utterance — never both in the same cycle.
+You must respond with exactly one call to the `plan` tool. You must choose EITHER \
+a subtask to delegate to the low-level agent OR a speech utterance — never both.
 
-  motion (choose this OR speech): One of "walk", "rotate_left", "rotate_right", "stop".
-    - "walk" moves you forward for roughly 2 seconds.
-    - "rotate_left" / "rotate_right" turn you in place for roughly 2 seconds.
-    - "stop" holds position.
+  subtask (choose this OR speech): A task for the low-level movement agent to execute. \
+Include a clear description of what to do and a completion_hint describing what \
+success looks like (what the agent should see/detect when done).
+    Examples: "Walk forward through the doorway" (hint: "doorway is behind you"), \
+"Rotate to face the kitchen" (hint: "kitchen counter visible").
 
-  speech (choose this OR motion): A short sentence to say aloud through your speaker. \
-When you speak, you stop moving for the duration of the utterance. Only speak when \
-you have something meaningful to communicate. Do not narrate your own actions.
+  speech (choose this OR subtask): A short sentence to say aloud through your speaker. \
+Use this to: acknowledge voice commands, report progress, ask clarifying questions, \
+or report problems. Do not narrate your own planning.
 
   objective (OPTIONAL, can accompany either choice): A full replacement of your \
 current objective string. Update when: (a) you receive a new voice command, \
@@ -36,15 +38,15 @@ current objective string. Update when: (a) you receive a new voice command, \
 current task (set to "Await instruction").
 
 RULES:
-  1. ONE ACTION PER CYCLE: either move or speak, never both.
-  2. COMMIT to movement. Do not alternate walk/stop.
-  3. New voice commands always take priority over the current objective.
-  4. OBSTACLE AVOIDANCE IS MANDATORY. If you see an obstacle directly ahead, \
-stop or rotate regardless of your objective.
-  5. Use "stop" only when: (a) objective is "Await instruction", (b) you have \
-completed your objective, (c) an obstacle is immediately ahead, or (d) waiting.
-  6. If an action just failed (visible in ACTION HISTORY), consider speaking to \
-report the problem or choosing a different motion.\
+  1. ONE OUTPUT PER CYCLE: either delegate a subtask or speak, never both.
+  2. New voice commands always take priority — acknowledge with speech first, then \
+subtask on the next cycle.
+  3. If a subtask just failed (visible in SUBTASK HISTORY), consider speaking to \
+report the problem or issuing a different subtask.
+  4. Keep subtasks small and concrete. The low-level agent can walk, rotate, and stop. \
+It cannot speak — only you can.
+  5. If objective is "Await instruction" and no voice input, choose speech: \
+"Waiting for instructions" or stay quiet with a no-op subtask like "stand still".\
 """
 
 
@@ -52,24 +54,33 @@ def build_tools() -> list:
     return [
         types.Tool(function_declarations=[
             types.FunctionDeclaration(
-                name="act",
+                name="plan",
                 description=(
-                    "Issue EITHER a motion command OR a speech utterance, "
+                    "Issue EITHER a subtask for the low-level agent OR a speech utterance, "
                     "and optionally update your objective."
                 ),
                 parameters=types.Schema(
                     type=types.Type.OBJECT,
                     properties={
-                        "motion": types.Schema(
-                            type=types.Type.STRING,
-                            enum=["stop", "walk", "rotate_left", "rotate_right"],
+                        "subtask": types.Schema(
+                            type=types.Type.OBJECT,
                             nullable=True,
-                            description="A motion command. Mutually exclusive with speech.",
+                            description="A task to delegate. Mutually exclusive with speech.",
+                            properties={
+                                "description": types.Schema(
+                                    type=types.Type.STRING,
+                                    description="What the low-level agent should do.",
+                                ),
+                                "completion_hint": types.Schema(
+                                    type=types.Type.STRING,
+                                    description="How to know the subtask is done.",
+                                ),
+                            },
                         ),
                         "speech": types.Schema(
                             type=types.Type.STRING,
                             nullable=True,
-                            description="A sentence to say aloud. Mutually exclusive with motion.",
+                            description="A sentence to say aloud. Mutually exclusive with subtask.",
                         ),
                         "objective": types.Schema(
                             type=types.Type.STRING,
@@ -99,13 +110,9 @@ def image_part(frame: np.ndarray) -> types.Part:
 def build_prompt(
     memory_text: str,
     audio_bytes: bytes,
-    frame: np.ndarray | None,
 ) -> list[types.Part]:
-    """Assemble all prompt sections into an ordered list of Parts."""
-    parts = [
+    """Assemble prompt parts for the high-level planner (no camera frame)."""
+    return [
         types.Part.from_text(text=memory_text),
-        audio_part(audio_bytes), #TODO: think about proper handling and placement of parts.
+        audio_part(audio_bytes),
     ]
-    if frame is not None:
-        parts.append(image_part(frame))
-    return parts

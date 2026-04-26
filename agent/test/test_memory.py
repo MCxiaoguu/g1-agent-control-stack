@@ -7,6 +7,7 @@ from pathlib import Path
 from agent.high_level.memory import (
     Memory, MemoryIO, SlamSnapshot, SpatialSemanticPair,
 )
+from agent.high_level.task import Subtask
 
 
 TEST_MEMORY_DIR = Path(__file__).resolve().parents[2] / "artifacts" / "memory" / "for_test"
@@ -502,3 +503,118 @@ class TestLargeScale:
         spatial_section = text.split("## Spatial Map")[1]
         spatial_rows = [l for l in spatial_section.splitlines() if l.startswith("|") and not l.startswith("| X") and not l.startswith("|--")]
         assert len(spatial_rows) == 20
+
+
+# --- Subtask and Conversation tests ---
+
+class TestSubtaskMemory:
+    def test_current_subtask(self, mem):
+        sub = Subtask(description="Navigate to kitchen", completion_hint="See appliances")
+        mem.update("current_subtask", sub)
+        assert mem.get("current_subtask").description == "Navigate to kitchen"
+
+    def test_subtask_outcome_clears_current(self, mem):
+        sub = Subtask(description="Go to door")
+        mem.update("current_subtask", sub)
+        mem.update("subtask_outcome", ("Go to door", "done"))
+        assert mem.get("current_subtask") is None
+        assert len(mem.get("subtask_history")) == 1
+        assert mem.get("subtask_history")[0] == ("Go to door", "done")
+
+    def test_subtask_history_caps_at_10(self, mem):
+        for i in range(15):
+            mem.update("subtask_outcome", (f"task_{i}", "done"))
+        assert len(mem.get("subtask_history")) == 10
+        assert mem.get("subtask_history")[0][0] == "task_5"
+
+    def test_subtask_in_prompt_text(self, mem):
+        mem.update("subtask_outcome", ("Walk to entrance", "done"))
+        mem.update("current_subtask", Subtask(description="Search the room"))
+        text = mem.to_prompt_text()
+        assert "[CURRENT SUBTASK] Search the room" in text
+        assert "[SUBTASK HISTORY]" in text
+        assert "Walk to entrance -> done" in text
+
+    def test_clear_resets_subtask_not_conversation(self, mem):
+        mem.update("current_subtask", Subtask(description="test"))
+        mem.update("subtask_outcome", ("test", "done"))
+        mem.update("conversation", {"role": "user", "text": "hello"})
+        mem.clear()
+        assert mem.get("current_subtask") is None
+        assert mem.get("subtask_history") == []
+        assert len(mem.get("conversation")) == 1
+
+
+class TestConversationMemory:
+    def test_append_turns(self, mem):
+        mem.update("conversation", {"role": "user", "text": "Go to the kitchen"})
+        mem.update("conversation", {"role": "model", "text": "Got it, heading there"})
+        conv = mem.get("conversation")
+        assert len(conv) == 2
+        assert conv[0]["role"] == "user"
+        assert conv[1]["text"] == "Got it, heading there"
+
+    def test_conversation_grows_unbounded(self, mem):
+        for i in range(50):
+            mem.update("conversation", {"role": "user", "text": f"msg_{i}"})
+        assert len(mem.get("conversation")) == 50
+
+    def test_conversation_not_in_memory_md(self, mem_with_io, memory_dir):
+        mem_with_io.update("conversation", {"role": "user", "text": "secret voice command"})
+        mem_with_io.update("objective", "Test separation")
+        text = (memory_dir / "MEMORY.md").read_text()
+        assert "secret voice command" not in text
+
+    def test_conversation_in_own_file(self, mem_with_io, memory_dir):
+        mem_with_io.update("conversation", {"role": "user", "text": "Go to kitchen"})
+        mem_with_io.update("conversation", {"role": "model", "text": "On my way"})
+        text = (memory_dir / "conversation.md").read_text()
+        assert "**user:** Go to kitchen" in text
+        assert "**model:** On my way" in text
+
+    def test_conversation_roundtrip(self, io, memory_dir):
+        mem = Memory()
+        mem.update("conversation", {"role": "user", "text": "Hello robot"})
+        mem.update("conversation", {"role": "model", "text": "Hello human"})
+        mem.update("conversation", {"role": "user", "text": "Go explore"})
+        io.save(mem)
+
+        mem2 = Memory()
+        io.load(mem2)
+        conv = mem2.get("conversation")
+        assert len(conv) == 3
+        assert conv[0] == {"role": "user", "text": "Hello robot"}
+        assert conv[1] == {"role": "model", "text": "Hello human"}
+        assert conv[2] == {"role": "user", "text": "Go explore"}
+
+
+class TestSubtaskIO:
+    def test_subtask_in_state_md(self, mem_with_io, memory_dir):
+        mem_with_io.update("current_subtask", Subtask(description="Navigate to lab"))
+        text = (memory_dir / "state.md").read_text()
+        assert "Navigate to lab" in text
+
+    def test_subtask_history_in_state_md(self, mem_with_io, memory_dir):
+        mem_with_io.update("subtask_outcome", ("Go to door", "done"))
+        mem_with_io.update("subtask_outcome", ("Open door", "failed"))
+        text = (memory_dir / "state.md").read_text()
+        assert "Go to door" in text
+        assert "failed" in text
+
+    def test_subtask_in_memory_md(self, mem_with_io, memory_dir):
+        mem_with_io.update("subtask_outcome", ("Enter building", "done"))
+        mem_with_io.update("current_subtask", Subtask(description="Scan the hallway"))
+        text = (memory_dir / "MEMORY.md").read_text()
+        assert "Scan the hallway" in text
+        assert "Enter building" in text
+
+    def test_subtask_roundtrip(self, io, memory_dir):
+        mem = Memory()
+        mem.update("current_subtask", Subtask(description="Active task"))
+        mem.update("subtask_outcome", ("First task", "done"))
+        mem.update("subtask_outcome", ("Second task", "failed"))
+        io.save(mem)
+
+        mem2 = Memory()
+        io.load(mem2)
+        assert mem2.get("subtask_history") == [("First task", "done"), ("Second task", "failed")]
