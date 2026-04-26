@@ -1,27 +1,100 @@
 from launch import LaunchDescription
-from launch.actions import IncludeLaunchDescription
+from launch.actions import ExecuteProcess, RegisterEventHandler
+from launch.event_handlers import OnProcessExit
 from launch_ros.actions import Node
-from launch.launch_description_sources import PythonLaunchDescriptionSource
 from ament_index_python.packages import get_package_share_directory
 import os
+
 
 def generate_launch_description():
     g1_bringup_share = get_package_share_directory("g1_navigation_bringup")
 
+    wait_for_camera = ExecuteProcess(
+        cmd=[
+            "bash", "-lc",
+            "ros2 topic echo --once /camera/camera/aligned_depth_to_color/image_raw >/dev/null"
+        ],
+        output="screen",
+    )
+
+    wait_for_livox = ExecuteProcess(
+        cmd=[
+            "bash", "-lc",
+            "ros2 topic echo --once /livox/lidar >/dev/null"
+        ],
+        output="screen",
+    )
+
+    wait_for_odom = ExecuteProcess(
+        cmd=[
+            "bash", "-lc",
+            "ros2 topic echo --once /rtabmap/odom >/dev/null"
+        ],
+        output="screen",
+    )
+
+    rgbd_odometry = Node(
+        package="rtabmap_odom",
+        executable="rgbd_odometry",
+        name="rgbd_odometry",
+        output="screen",
+        parameters=[
+            os.path.join(g1_bringup_share, "config", "rtabmap_odom.yaml")
+        ],
+        remappings=[
+            ("rgb/image", "/camera/camera/color/image_raw"),
+            ("depth/image", "/camera/camera/aligned_depth_to_color/image_raw"),
+            ("rgb/camera_info", "/camera/camera/color/camera_info"),
+            ("odom", "/rtabmap/odom"),
+        ],
+    )
+
+    rtabmap = Node(
+        package="rtabmap_slam",
+        executable="rtabmap",
+        name="rtabmap",
+        output="screen",
+        parameters=[
+            os.path.join(g1_bringup_share, "config", "rtabmap.yaml")
+        ],
+        remappings=[
+            ("rgb/image", "/camera/camera/color/image_raw"),
+            ("depth/image", "/camera/camera/aligned_depth_to_color/image_raw"),
+            ("rgb/camera_info", "/camera/camera/color/camera_info"),
+            ("odom", "/rtabmap/odom"),
+            ("scan_cloud", "/livox/lidar"),
+            ("grid_map", "/map"),
+        ],
+    )
+
     return LaunchDescription([
-        Node(
-            package='rtabmap_odom',
-            executable='rgbd_odometry',
-            name='rgbd_odometry',
-            output='screen',
-            parameters=[
-                os.path.join(g1_bringup_share, "config", "rtabmap_odom.yaml")
-            ],
-            remappings=[
-                ('rgb/image', '/camera/camera/color/image_raw'),
-                ('depth/image', '/camera/camera/aligned_depth_to_color/image_raw'),
-                ('rgb/camera_info', '/camera/camera/color/camera_info'),
-                ('odom', '/rtabmap/odom')
-            ]
+        wait_for_camera,
+
+        RegisterEventHandler(
+            OnProcessExit(
+                target_action=wait_for_camera,
+                on_exit=[
+                    rgbd_odometry,
+                    wait_for_livox,
+                ],
+            )
+        ),
+
+        RegisterEventHandler(
+            OnProcessExit(
+                target_action=wait_for_livox,
+                on_exit=[
+                    wait_for_odom,
+                ],
+            )
+        ),
+
+        RegisterEventHandler(
+            OnProcessExit(
+                target_action=wait_for_odom,
+                on_exit=[
+                    rtabmap,
+                ],
+            )
         ),
     ])

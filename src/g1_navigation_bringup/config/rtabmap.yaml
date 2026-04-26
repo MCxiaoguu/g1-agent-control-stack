@@ -1,4 +1,4 @@
-rtabmap:
+/**:
   ros__parameters:
     frame_id: pelvis
     map_frame_id: map
@@ -9,6 +9,7 @@ rtabmap:
     subscribe_scan_cloud: true
     approx_sync: true
     queue_size: 30
+    delete_db_on_start: true
     Mem/IncrementalMemory: "true"
     Mem/InitWMWithAllNodes: "true"
     Grid/FromDepth: "true"
@@ -16,4 +17,8 @@ rtabmap:
     Grid/RayTracing: "true"
     Grid/RangeMax: "8.0"
     Grid/CellSize: "0.05"
+    Grid/MaxObstacleHeight: "1.8"
+    Grid/MinObstacleHeight: "0.05"
+    Grid/MaxGroundHeight: "0.15"
+    Grid/NormalsSegmentation: "true"
     RGBD/OptimizeFromGraphEnd: "false"
