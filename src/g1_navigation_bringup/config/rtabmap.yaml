@@ -17,8 +17,5 @@
     Grid/RayTracing: "true"
     Grid/RangeMax: "8.0"
     Grid/CellSize: "0.05"
-    Grid/MaxObstacleHeight: "1.8"
-    Grid/MinObstacleHeight: "0.05"
-    Grid/MaxGroundHeight: "0.15"
     Grid/NormalsSegmentation: "true"
     RGBD/OptimizeFromGraphEnd: "false"
