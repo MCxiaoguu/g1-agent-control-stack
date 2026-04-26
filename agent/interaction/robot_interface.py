@@ -1,14 +1,14 @@
 import logging
-import struct
 import time
 
 import numpy as np
-
 from lerobot.cameras.zmq.configuration_zmq import ZMQCameraConfig
 from lerobot.robots.unitree_g1.config_unitree_g1 import UnitreeG1Config
 from lerobot.robots.unitree_g1.unitree_g1 import UnitreeG1
+from openai import OpenAI
+from unitree_sdk2py.core.channel import ChannelFactoryInitialize as DDSChannelFactoryInitialize
+from unitree_sdk2py.g1.audio.g1_audio_client import AudioClient
 
-# Mute the noisy ZMQ camera "no images in message" warnings
 logging.getLogger("lerobot.cameras.zmq.camera_zmq").setLevel(logging.ERROR)
 
 logger = logging.getLogger(__name__)
@@ -17,11 +17,11 @@ ROBOT_IP = "192.168.123.164"
 CAMERA_PORT = 5555
 CAMERA_STREAM_NAME = "head_camera"
 DDS_INTERFACE = "enP8p1s0"
-PLAYSTREAM_CHUNK_SIZE = 32000  # ~1s at 16kHz mono 16-bit
+PLAYSTREAM_CHUNK_SIZE = 32000
 
 
 class RobotInterface:
-    """Unified interface to the G1 robot: motor control (ZMQ) + TTS (DDS)."""
+    """Hardware boundary: camera, locomotion, and TTS."""
 
     def __init__(self, dryrun: bool = False, openai_api_key: str | None = None):
         self._robot: UnitreeG1 | None = None
@@ -32,7 +32,6 @@ class RobotInterface:
         self._openai_api_key = openai_api_key
 
     def connect(self) -> None:
-        """Connect to the robot via lerobot ZMQ and init AudioClient for TTS."""
         cfg = UnitreeG1Config(
             is_simulation=False,
             robot_ip=ROBOT_IP,
@@ -53,13 +52,7 @@ class RobotInterface:
         self._robot.connect()
         logger.info("Lerobot UnitreeG1 connected")
 
-        # Init DDS AudioClient for speaker playback
         try:
-            from unitree_sdk2py.core.channel import (
-                ChannelFactoryInitialize as DDSChannelFactoryInitialize,
-            )
-            from unitree_sdk2py.g1.audio.g1_audio_client import AudioClient
-
             DDSChannelFactoryInitialize(0, DDS_INTERFACE)
             self._audio_client = AudioClient()
             self._audio_client.SetTimeout(10.0)
@@ -70,30 +63,19 @@ class RobotInterface:
             logger.warning("Failed to initialize AudioClient", exc_info=True)
             self._audio_client = None
 
-        # Init OpenAI client for TTS
         if self._openai_api_key:
-            from openai import OpenAI
-
             self._openai_client = OpenAI(api_key=self._openai_api_key)
             logger.info("OpenAI TTS client initialized")
 
         self._connected = True
 
     def disconnect(self) -> None:
-        """Full shutdown — sends zero-torque, robot will collapse.
-        Only call for final shutdown, never for 'terminate' voice command.
-        """
         if self._robot is not None:
             self._robot.disconnect()
             logger.info("Robot disconnected")
         self._connected = False
 
     def get_camera_frame(self) -> np.ndarray:
-        """Return the latest head camera frame as a numpy array (H, W, 3).
-
-        Retries until a valid frame is received (ZMQ camera may need a
-        moment to start streaming).
-        """
         while True:
             try:
                 obs = self._robot.get_observation()
@@ -105,13 +87,6 @@ class RobotInterface:
             time.sleep(0.1)
 
     def send_locomotion_command(self, lx: float, ly: float, rx: float, ry: float) -> None:
-        """Send locomotion command, preserving current arm/hand joint states.
-
-        Axis semantics (with GrootLocomotionController):
-          ly > 0: walk forward
-          lx > 0: strafe left (negated internally by controller)
-          rx > 0: rotate clockwise (negated internally by controller)
-        """
         if self.dryrun:
             return
         try:
@@ -133,13 +108,7 @@ class RobotInterface:
             logger.warning("Failed to send locomotion command", exc_info=True)
 
     def speak(self, text: str) -> float:
-        """Generate speech with OpenAI TTS and play through the robot's speaker.
-
-        Streams audio — starts playback while TTS is still generating, cutting
-        perceived latency from ~2s to ~0.3s.
-
-        Returns the duration of the audio in seconds (0.0 on failure/dryrun).
-        """
+        """Generate and play TTS. Returns audio duration in seconds."""
         if self.dryrun:
             logger.info("[dryrun] TTS: %s", text)
             return 0.0
@@ -150,8 +119,6 @@ class RobotInterface:
             stream_id = str(int(time.time() * 1000))
             total_16k_bytes = 0
             buf = b""
-            # 48000 bytes of 24kHz int16 = 24000 samples → resamples to
-            # 16000 samples = 32000 bytes of 16kHz int16 = one PlayStream chunk.
             CHUNK_24K = 48000
 
             with self._openai_client.audio.speech.with_streaming_response.create(
@@ -171,7 +138,6 @@ class RobotInterface:
                         total_16k_bytes += len(pcm_16k)
                         time.sleep(len(pcm_16k) / (16000 * 2))
 
-            # Flush remaining audio
             if len(buf) >= 2:
                 pcm_16k = self._resample_24k_to_16k(buf)
                 self._audio_client.PlayStream("agent_tts", stream_id, pcm_16k)
@@ -187,7 +153,6 @@ class RobotInterface:
 
     @staticmethod
     def _resample_24k_to_16k(pcm_24k: bytes) -> bytes:
-        """Resample a chunk of 24kHz int16 PCM to 16kHz."""
         samples = np.frombuffer(pcm_24k, dtype=np.int16).astype(np.float32)
         n_out = int(len(samples) * 16000 / 24000)
         if n_out == 0:

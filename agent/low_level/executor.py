@@ -2,48 +2,33 @@ import logging
 import threading
 import time
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from robot_interface import RobotInterface
+from agent.interaction.robot_interface import RobotInterface
 
 logger = logging.getLogger(__name__)
 
 
 class Action(ABC):
-    """Base class for robot actions.
-
-    Subclasses implement execute() and cleanup(). The executor runs execute()
-    in a background thread and calls cleanup() when it finishes.
+    """A single controller handed down from the high-level loop.
 
     To add a new action:
       1. Subclass Action, implement execute() and cleanup()
-      2. Add a tool declaration in agent.py TOOL_DECLARATIONS
-      3. Add a case to build_action() in run_agent.py
+      2. Add a tool declaration in agent/high_level/planner.py
+      3. Add a case to build_motion_action() in agent/harness/main.py
     """
 
     @abstractmethod
     def execute(self, robot: "RobotInterface", cancel_event: threading.Event, duration: float) -> None:
-        """Run the action for up to `duration` seconds.
-
-        Must check cancel_event frequently (~50ms) and return early if set.
-        """
+        """Run the controller until done or cancel_event is set."""
         ...
 
     @abstractmethod
     def cleanup(self, robot: "RobotInterface", was_cancelled: bool) -> None:
-        """Called after execute() returns.
-
-        If was_cancelled is True (superseded by new action), do NOT send stop —
-        the next action takes over immediately for seamless transitions.
-        If was_cancelled is False (natural timeout), send stop for safety.
-        """
+        """Called after execute() returns. Send stop only if not superseded."""
         ...
 
 
 class WalkAction(Action):
-    """Walk forward at a steady pace."""
-
     def __init__(self, speed: float = 0.3):
         self._speed = speed
 
@@ -59,8 +44,6 @@ class WalkAction(Action):
 
 
 class RotateAction(Action):
-    """Rotate in place. 'left' or 'right'."""
-
     def __init__(self, direction: str, speed: float = 0.4):
         # Positive rx -> clockwise (right), negative rx -> counterclockwise (left)
         self._rx = speed if direction == "right" else -speed
@@ -84,15 +67,11 @@ class SpeakAction(Action):
         self._voice_listener = voice_listener
 
     def execute(self, robot, cancel_event, duration):
-        # Mute the listener so the robot doesn't transcribe its own speech
         if self._voice_listener is not None:
             self._voice_listener.mute(duration)
-        # speak() blocks while streaming audio, returns duration
         audio_duration = robot.speak(self._text)
-        # Mute for the actual audio length (in case initial estimate was off)
         if self._voice_listener is not None and audio_duration > 0:
             self._voice_listener.mute(audio_duration + 1.0)
-        # Idle for the remaining duration
         deadline = time.monotonic() + duration
         while time.monotonic() < deadline and not cancel_event.is_set():
             time.sleep(0.1)
@@ -102,8 +81,6 @@ class SpeakAction(Action):
 
 
 class StopAction(Action):
-    """Stand still."""
-
     def execute(self, robot, cancel_event, duration):
         deadline = time.monotonic() + duration
         while time.monotonic() < deadline and not cancel_event.is_set():
@@ -116,12 +93,7 @@ class StopAction(Action):
 
 
 class ActionExecutor:
-    """Runs one action at a time in a background thread.
-
-    submit() cancels the current action and starts a new one.
-    Cancelled actions do not send stop commands — the new action
-    takes over immediately for seamless motion transitions.
-    """
+    """Low-level loop: starts one action at a time in a background thread."""
 
     def __init__(self, robot: "RobotInterface"):
         self._robot = robot
@@ -130,7 +102,7 @@ class ActionExecutor:
         self._lock = threading.Lock()
 
     def submit(self, action: Action, duration: float) -> None:
-        """Cancel any running action and start a new one."""
+        """Cancel any running action and start the new one immediately."""
         with self._lock:
             if self._current_cancel is not None:
                 self._current_cancel.set()

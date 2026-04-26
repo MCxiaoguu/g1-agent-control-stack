@@ -12,7 +12,6 @@ logger = logging.getLogger(__name__)
 
 
 def _encode_wav_from_pcm16(pcm_int16_bytes: bytes, sample_rate: int) -> bytes:
-    """Wrap raw int16 mono PCM bytes in a WAV header."""
     raw = pcm_int16_bytes
     header = struct.pack(
         "<4sI4s4sIHHIIHH4sI",
@@ -34,17 +33,9 @@ def _encode_wav_from_pcm16(pcm_int16_bytes: bytes, sample_rate: int) -> bytes:
 
 
 class VoiceListener:
-    """Background audio capture that buffers raw audio for the agent.
+    """Local mic: background audio capture, buffers raw audio for the agent."""
 
-    Records audio in chunks and accumulates int16 PCM samples. The agent
-    flushes the buffer each replan cycle and sends WAV bytes to Gemini.
-    """
-
-    def __init__(
-        self,
-        chunk_duration: float = 3.0,
-        sample_rate: int = 16000,
-    ):
+    def __init__(self, chunk_duration: float = 3.0, sample_rate: int = 16000):
         self._chunk_duration = chunk_duration
         self._sample_rate = sample_rate
 
@@ -71,7 +62,7 @@ class VoiceListener:
         logger.info("VoiceListener stopped")
 
     def flush_audio(self) -> bytes:
-        """Atomically read and clear the audio buffer. Returns WAV bytes, or b'' if empty."""
+        """Atomically read and clear the buffer. Returns WAV bytes."""
         with self._audio_lock:
             pcm_data = bytes(self._audio_buffer)
             self._audio_buffer.clear()
@@ -80,7 +71,7 @@ class VoiceListener:
         return _encode_wav_from_pcm16(pcm_data, self._sample_rate)
 
     def mute(self, seconds: float) -> None:
-        """Pause recording for `seconds` to avoid self-hearing during TTS."""
+        """Pause recording to avoid capturing robot's own TTS output."""
         with self._mute_lock:
             self._mute_until = time.monotonic() + seconds
 
@@ -112,25 +103,21 @@ class VoiceListener:
             if self._stop_event.is_set():
                 break
 
-            # Convert float32 to int16 PCM and accumulate
             pcm_int16 = np.clip(audio.squeeze() * 32767, -32768, 32767).astype(np.int16)
             with self._audio_lock:
                 self._audio_buffer.extend(pcm_int16.tobytes())
 
 
 class RemoteVoiceListener:
-    """Fetches complete speech turns from a remote mic server.
+    """Remote mic: polls a mic_server for complete speech turns.
 
     Drop-in replacement for VoiceListener with the same public API.
-    The remote server (mic_server.py) handles audio capture, VAD, and
-    turn detection. Each poll either returns a complete utterance or nothing.
     """
 
     def __init__(self, server_url: str, poll_interval: float = 0.5):
         self._server_url = server_url.rstrip("/")
         self._poll_interval = poll_interval
 
-        # Stores the most recent complete turn (WAV bytes), consumed once by flush_audio
         self._pending_turn: bytes = b""
         self._turn_lock = threading.Lock()
 
@@ -153,17 +140,14 @@ class RemoteVoiceListener:
         logger.info("RemoteVoiceListener stopped")
 
     def flush_audio(self) -> bytes:
-        """Return the latest complete speech turn as WAV bytes, or b'' if none.
-
-        Consumed once — a second call returns b'' until a new turn arrives.
-        """
+        """Return the latest complete speech turn as WAV, or b'' if none ready."""
         with self._turn_lock:
             turn = self._pending_turn
             self._pending_turn = b""
             return turn
 
     def mute(self, seconds: float) -> None:
-        """Tell the remote server to pause recording."""
+        """Tell the remote mic server to pause recording."""
         try:
             data = json.dumps({"seconds": seconds}).encode()
             req = urllib.request.Request(
@@ -187,8 +171,6 @@ class RemoteVoiceListener:
                 self._stop_event.wait(self._poll_interval)
                 continue
 
-            # Server returns WAV with data only when a complete turn exists.
-            # Header-only (44 bytes) means no turn ready.
             if len(wav_bytes) > 44:
                 with self._turn_lock:
                     self._pending_turn = wav_bytes

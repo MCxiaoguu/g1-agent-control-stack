@@ -1,11 +1,10 @@
-#!/usr/bin/env python3
-"""G1 Agent: LLM-controlled humanoid robot.
+"""Entry point: wires the high-level and low-level loops together.
 
 Usage:
-    python run_agent.py [--replan-time 2.0] [--model gemini-robotics-er-1.6-preview]
+    python -m agent.harness.main [--replan-time 2.0] [--model gemini-robotics-er-1.6-preview]
 
 Environment variables:
-    OPENAI_API_KEY   - For TTS (text-to-speech)
+    OPENAI_API_KEY   - For TTS
     GEMINI_API_KEY   - For Gemini agent
 """
 
@@ -17,17 +16,14 @@ import sys
 import threading
 import time
 
-from actions import (
-    Action,
-    ActionExecutor,
-    RotateAction,
-    StopAction,
-    WalkAction,
-)
-from agent import GeminiAgent
-from logger import DashboardServer
-from robot_interface import RobotInterface
-from voice import VoiceListener
+from agent.high_level.memory import Memory
+from agent.high_level.planner import GeminiAgent
+from agent.interaction.robot_interface import RobotInterface
+from agent.interaction.state import State
+from agent.low_level.executor import Action, ActionExecutor, RotateAction, StopAction, WalkAction
+from agent.low_level.monitor import Monitor
+from agent.harness.voice import RemoteVoiceListener, VoiceListener
+from agent.logger import DashboardServer
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +31,7 @@ _speak_thread: threading.Thread | None = None
 
 
 def build_motion_action(motion: str) -> Action:
-    """Map a motion string from the act() tool to an Action instance."""
+    """Map a motion string from the planner to an Action instance."""
     if motion == "walk":
         return WalkAction()
     elif motion == "rotate_left":
@@ -50,7 +46,7 @@ def build_motion_action(motion: str) -> Action:
 
 
 def speak_in_background(robot: RobotInterface, text: str, listener) -> None:
-    """Fire-and-forget TTS in a background thread. Skips if already speaking."""
+    """Fire-and-forget TTS without blocking the replan loop."""
     global _speak_thread
     if _speak_thread is not None and _speak_thread.is_alive():
         logger.debug("Skipping speech, previous utterance still playing")
@@ -69,28 +65,15 @@ def speak_in_background(robot: RobotInterface, text: str, listener) -> None:
     _speak_thread.start()
 
 
-def main():
+def main() -> None:
+    """Parse args, connect all subsystems, run the replan loop."""
     parser = argparse.ArgumentParser(description="G1 LLM Agent")
-    parser.add_argument(
-        "--replan-time", type=float, default=2.0,
-        help="Seconds between replan cycles (default: 2.0)",
-    )
-    parser.add_argument(
-        "--model", type=str, default="gemini-robotics-er-1.6-preview",
-        help="Gemini model name (default: gemini-robotics-er-1.6-preview)",
-    )
-    parser.add_argument(
-        "--log-level", type=str, default="INFO",
-        choices=["DEBUG", "INFO", "WARNING", "ERROR"],
-    )
-    parser.add_argument(
-        "--dryrun", action="store_true",
-        help="Run full pipeline but block movement commands from reaching the robot",
-    )
-    parser.add_argument(
-        "--mic-server", type=str, default=None,
-        help="URL of remote mic server (e.g. http://<mac-tailscale-ip>:8089)",
-    )
+    parser.add_argument("--replan-time", type=float, default=2.0)
+    parser.add_argument("--model", type=str, default="gemini-robotics-er-1.6-preview")
+    parser.add_argument("--log-level", type=str, default="INFO",
+                        choices=["DEBUG", "INFO", "WARNING", "ERROR"])
+    parser.add_argument("--dryrun", action="store_true")
+    parser.add_argument("--mic-server", type=str, default=None)
     args = parser.parse_args()
 
     logging.basicConfig(
@@ -98,12 +81,10 @@ def main():
         format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
         force=True,
     )
-    # Suppress noisy loggers — only show __main__ and voice/agent/actions
     for name in ["httpx", "openai", "google", "urllib3", "cyclonedds",
-                  "lerobot", "unitree_sdk2py", "httpcore"]:
+                 "lerobot", "unitree_sdk2py", "httpcore"]:
         logging.getLogger(name).setLevel(logging.WARNING)
 
-    # Validate environment variables
     openai_key = os.environ.get("OPENAI_API_KEY")
     gemini_key = os.environ.get("GEMINI_API_KEY")
     if not openai_key:
@@ -111,41 +92,33 @@ def main():
     if not gemini_key:
         sys.exit("Error: GEMINI_API_KEY environment variable not set")
 
-    # --- Phase 1: Connect to robot ---
     robot = RobotInterface(dryrun=args.dryrun, openai_api_key=openai_key)
     if args.dryrun:
         logger.info("[dryrun] Movement commands will be suppressed")
     robot.connect()
     logger.info("Robot connected")
 
-    # --- Phase 2: Start voice listener ---
     if args.mic_server:
-        from voice import RemoteVoiceListener
         listener = RemoteVoiceListener(server_url=args.mic_server)
     else:
         listener = VoiceListener()
     listener.start()
     logger.info("Voice listener started")
 
-    # --- Phase 3: Initialize Gemini agent ---
     agent = GeminiAgent(gemini_api_key=gemini_key, model=args.model)
     agent.initialize()
     logger.info("Gemini agent initialized")
 
-    # --- Phase 4: Start live dashboard ---
     dashboard = DashboardServer()
     dashboard.start()
     logger.info("Dashboard started at http://0.0.0.0:8080")
 
-    # --- Phase 5: Create action executor ---
     executor = ActionExecutor(robot)
     action_duration = 15.0
 
-    # Agent state — persistent across cycles
-    agent_objective = "Await instruction"
-    agent_memory = ""
+    memory = Memory()
+    state = State()
 
-    # Graceful shutdown on SIGINT
     shutdown_requested = False
 
     def handle_signal(sig, frame):
@@ -154,60 +127,60 @@ def main():
 
     signal.signal(signal.SIGINT, handle_signal)
 
-    # Wait for user to unhook robot from harness
     input("\nAll systems ready. Unhook robot from harness, then press ENTER to start agent...")
     logger.info("Agent starting")
 
-    # --- Main replan loop ---
     try:
         logger.info("Agent running (replan every %.1fs, action duration %.1fs)",
-                     args.replan_time, action_duration)
+                    args.replan_time, action_duration)
 
         while not shutdown_requested:
             cycle_start = time.monotonic()
 
-            # Gather observations
             frame = robot.get_camera_frame()
             audio_bytes = listener.flush_audio()
 
-            # Query Gemini for next action
+            agent_context, agent_objective = memory.get()
+
             try:
-                result = agent.get_action(frame, audio_bytes, agent_objective, agent_memory)
+                result = agent.get_action(
+                    frame=frame,
+                    audio_bytes=audio_bytes,
+                    objective=agent_objective,
+                    context=agent_context,
+                    state_text=state.to_prompt_text(),
+                )
             except Exception:
                 logger.exception("Unexpected error in agent.get_action")
                 result = {"motion": "stop", "speech": None, "memory": None, "objective": None}
 
-            # Update persistent state (empty strings treated as no-update)
-            if result["memory"] and result["memory"].strip():
-                agent_memory = result["memory"][:2000]
             if result["objective"] and result["objective"].strip():
-                agent_objective = result["objective"][:500]
+                new_objective = result["objective"][:500]
+            else:
+                new_objective = agent_objective
 
-            # Log the cycle
+            memory.update(agent_context, new_objective)
+
             speech_preview = repr(result["speech"][:60]) if result["speech"] else "None"
             logger.info(
-                "[agent] motion=%s | speech=%s | obj=%s | mem=%d chars",
-                result["motion"], speech_preview,
-                repr(agent_objective[:60]), len(agent_memory),
+                "[agent] motion=%s | speech=%s | obj=%s",
+                result["motion"], speech_preview, repr(new_objective[:60]),
             )
 
-            # Push state to dashboard
             dashboard.update_state(
                 motion=result["motion"],
-                objective=agent_objective,
-                memory=agent_memory,
+                objective=new_objective,
+                memory=agent_context,
                 speech=result.get("speech"),
             )
 
-            # Dispatch motion
             motion_action = build_motion_action(result["motion"])
             executor.submit(motion_action, duration=action_duration)
+            state.record_action(result["motion"], outcome="success")
 
-            # Dispatch speech concurrently
             if result["speech"] and result["speech"].strip():
                 speak_in_background(robot, result["speech"], listener)
 
-            # Sleep until next replan (in small increments for responsiveness)
             elapsed = time.monotonic() - cycle_start
             remaining = max(0, args.replan_time - elapsed)
             deadline = time.monotonic() + remaining
@@ -217,12 +190,10 @@ def main():
     except KeyboardInterrupt:
         pass
 
-    # Stop agent logic but keep the robot standing
     logger.info("Stopping agent...")
     executor.stop()
     listener.stop()
 
-    # Wait for user to secure robot before killing the balance policy
     input("\nSecure robot in harness, then press ENTER to disconnect "
           "(WARNING: robot will collapse)...")
     robot.disconnect()

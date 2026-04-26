@@ -1,4 +1,4 @@
-"""Live dashboard for G1 agent — streams camera feed and agent state via WebSocket."""
+"""Live dashboard: streams camera feed and agent state via WebSocket."""
 
 import asyncio
 import json
@@ -9,7 +9,7 @@ import time
 import zmq
 from aiohttp import web
 
-from robot_interface import CAMERA_PORT, ROBOT_IP
+from agent.interaction.robot_interface import CAMERA_PORT, ROBOT_IP
 
 logger = logging.getLogger(__name__)
 
@@ -37,8 +37,19 @@ class DashboardServer:
         self._ws_clients: set[web.WebSocketResponse] = set()
         self._running = False
 
+    def start(self) -> None:
+        self._running = True
+        threading.Thread(target=self._zmq_camera_thread, daemon=True,
+                         name="dashboard-zmq").start()
+        threading.Thread(target=self._server_thread, daemon=True,
+                         name="dashboard-http").start()
+
+    def stop(self) -> None:
+        self._running = False
+
     def update_state(self, motion: str, objective: str | None = None,
-                     memory: str | None = None, speech: str | None = None):
+                     memory: str | None = None, speech: str | None = None) -> None:
+        """Push latest agent state to all connected dashboard clients."""
         with self._lock:
             self._motion = motion
             if objective is not None:
@@ -56,7 +67,7 @@ class DashboardServer:
         sock.setsockopt(zmq.RCVTIMEO, 200)
         sock.connect(f"tcp://{self._camera_host}:{self._camera_port}")
         logger.info("Dashboard ZMQ camera connected to %s:%d",
-                     self._camera_host, self._camera_port)
+                    self._camera_host, self._camera_port)
 
         while self._running:
             try:
@@ -98,7 +109,7 @@ class DashboardServer:
         finally:
             self._ws_clients.discard(ws)
             logger.info("Dashboard client disconnected (%d remaining)",
-                         len(self._ws_clients))
+                        len(self._ws_clients))
         return ws
 
     async def _broadcast_loop(self):
@@ -134,16 +145,6 @@ class DashboardServer:
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         loop.run_until_complete(self._run_app())
-
-    def start(self):
-        self._running = True
-        threading.Thread(target=self._zmq_camera_thread, daemon=True,
-                         name="dashboard-zmq").start()
-        threading.Thread(target=self._server_thread, daemon=True,
-                         name="dashboard-http").start()
-
-    def stop(self):
-        self._running = False
 
 
 _HTML = """\
