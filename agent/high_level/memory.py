@@ -109,3 +109,8 @@ class Memory:
             self._context = ""
             self._action_history.clear()
             self._slam = None
+
+class MemoryIO:
+    #TODO: memory read n write in files or others. be extensible for future use, e.g. human debugging, or sharing between different agents.
+    pass
+

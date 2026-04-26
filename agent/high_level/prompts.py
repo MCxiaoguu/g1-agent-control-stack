@@ -104,7 +104,7 @@ def build_prompt(
     """Assemble all prompt sections into an ordered list of Parts."""
     parts = [
         types.Part.from_text(text=memory_text),
-        audio_part(audio_bytes),
+        audio_part(audio_bytes), #TODO: think about proper handling and placement of parts.
     ]
     if frame is not None:
         parts.append(image_part(frame))
