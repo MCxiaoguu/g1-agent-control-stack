@@ -15,7 +15,6 @@ import time
 from agent.high_level.memory import Memory
 from agent.high_level.planner import GeminiAgent
 from agent.interaction.robot_interface import RobotInterface
-from agent.interaction.state import State
 from agent.low_level.executor import ActionExecutor
 from agent.low_level.monitor import ActionStatus
 from agent.logger import DashboardServer
@@ -32,7 +31,6 @@ class ReplanLoop:
         robot: RobotInterface,
         listener,
         memory: Memory,
-        state: State,
         dashboard: DashboardServer,
         replan_interval: float = 5.0,
         action_duration: float = 15.0,
@@ -42,7 +40,6 @@ class ReplanLoop:
         self._robot = robot
         self._listener = listener
         self._memory = memory
-        self._state = state
         self._dashboard = dashboard
         self._replan_interval = replan_interval
         self._action_duration = action_duration
@@ -66,46 +63,39 @@ class ReplanLoop:
         # 1. Observe
         frame = self._robot.get_camera_frame()
         audio_bytes = self._listener.flush_audio()
-        context, objective = self._memory.get()
-        state_text = self._state.to_prompt_text()
+        memory_text = self._memory.to_prompt_text()
 
         # 2. Decide — planner returns EITHER motion OR speech, not both
         try:
             result = self._agent.get_action(
                 frame=frame,
                 audio_bytes=audio_bytes,
-                objective=objective,
-                context=context,
-                state_text=state_text,
+                memory_text=memory_text,
             )
         except Exception:
             logger.exception("get_action failed, defaulting to stop")
             result = {"motion": "stop", "speech": None, "objective": None}
 
         # 3. Update objective if planner changed it
-        new_objective = result["objective"].strip()[:500] if result.get("objective") else objective
-        self._memory.update(context, new_objective)
+        if result.get("objective") and result["objective"].strip():
+            self._memory.update("objective", result["objective"].strip()[:500])
 
         # 4. Dispatch — either act or speak
         if result.get("speech") and result["speech"].strip():
             self._do_speak(result["speech"])
-            self._dashboard.update_state(
-                motion="stop", objective=new_objective,
-                memory=context, speech=result["speech"],
-            )
+            self._push_dashboard(motion="stop", speech=result["speech"])
         else:
             motion = result.get("motion", "stop")
             outcome = self._do_action(motion)
-            self._state.record_action(motion, outcome=outcome)
-            self._dashboard.update_state(
-                motion=motion, objective=new_objective,
-                memory=context, speech=None,
-            )
+            self._memory.update("action", (motion, outcome)) #TODO: whether to explicit mention the failed outcome.
+            self._push_dashboard(motion=motion, speech=None)
+            if outcome == "failed": #force to start the next loop. 
+                return
+
 
     def _do_action(self, motion: str) -> str:
         """Submit motion to executor, block until done/failed/timeout. Returns outcome."""
         handle = self._executor.submit_motion(motion, duration=self._action_duration)
-
         finished = handle.done.wait(timeout=self._replan_interval)
 
         if not finished:
@@ -124,3 +114,11 @@ class ReplanLoop:
         duration = self._robot.speak(text)
         if duration > 0:
             self._listener.mute(duration + 1.0)
+
+    def _push_dashboard(self, motion: str, speech: str | None) -> None:
+        self._dashboard.update_state(
+            motion=motion,
+            objective=self._memory.get("objective"),
+            memory=self._memory.get("context"),
+            speech=speech,
+        )
