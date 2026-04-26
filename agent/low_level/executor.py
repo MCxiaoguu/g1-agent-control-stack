@@ -8,7 +8,6 @@ from agent.low_level.monitor import ActionStatus, Monitor
 
 logger = logging.getLogger(__name__)
 
-
 class Action(ABC):
     """A single controller handed down from the high-level loop.
 
@@ -134,6 +133,7 @@ class ActionExecutor:
         factory = motion_map.get(motion, StopAction)
         if motion not in motion_map:
             logger.warning("Unknown motion '%s', defaulting to stop", motion)
+        self._monitor.set_active_motion(motion)
         return self._submit(factory(), duration)
 
     def stop(self) -> None:
@@ -154,7 +154,7 @@ class ActionExecutor:
             cancel_event = threading.Event()
             self._current_cancel = cancel_event
 
-        thread = threading.Thread(
+        thread = threading.Thread( #using thread. 
             target=self._run_and_monitor,
             args=(action, cancel_event, duration, handle),
             daemon=True,
@@ -179,7 +179,7 @@ class ActionExecutor:
         monitor_thread.start()
 
         try:
-            action.execute(self._robot, cancel_event, duration)
+            action.execute(self._robot, cancel_event, duration) #better callback from action.execute()?
         except Exception:
             logger.exception("Action %s failed during execute", type(action).__name__)
             cancel_event.set()

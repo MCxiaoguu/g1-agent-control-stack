@@ -17,6 +17,7 @@ import sys
 from agent.high_level.memory import Memory
 from agent.high_level.planner import GeminiAgent
 from agent.interaction.robot_interface import RobotInterface
+from agent.interaction.ros_bridge import RosBridge
 from agent.low_level.executor import ActionExecutor
 from agent.low_level.monitor import Monitor
 from agent.harness.loop import ReplanLoop
@@ -69,7 +70,11 @@ def main() -> None:
     dashboard.start()
     logger.info("Dashboard started at http://0.0.0.0:8080")
 
-    monitor = Monitor(robot)
+    ros_bridge = RosBridge()
+    ros_bridge.start()
+    logger.info("ROS bridge started")
+
+    monitor = Monitor(ros_bridge)
     executor = ActionExecutor(robot, monitor)
     memory = Memory()
 
@@ -79,6 +84,7 @@ def main() -> None:
         robot=robot,
         listener=listener,
         memory=memory,
+        ros_bridge=ros_bridge,
         dashboard=dashboard,
         replan_interval=args.replan_time,
     )
