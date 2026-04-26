@@ -20,6 +20,8 @@ RUN apt update && apt install -y \
     ros-humble-joint-state-publisher \
     ros-humble-xacro \
     ros-humble-tf2-ros \
+    ros-humble-octomap-server \
+    ros-humble-octomap-msgs \
     usbutils \
     v4l-utils \
     && rm -rf /var/lib/apt/lists/*
@@ -34,8 +36,8 @@ RUN git clone https://github.com/Livox-SDK/Livox-SDK2.git /Livox-SDK2 && \
     make install && \
     ldconfig
 
-    ENV PATH="/root/miniconda3/bin:${PATH}"
-    ARG PATH="/root/miniconda3/bin:${PATH}"
+# ENV PATH="/root/miniconda3/bin:${PATH}"
+# ARG PATH="/root/miniconda3/bin:${PATH}"
     
 # # miniconda setup
 # RUN mkdir -p ~/miniconda3 && \

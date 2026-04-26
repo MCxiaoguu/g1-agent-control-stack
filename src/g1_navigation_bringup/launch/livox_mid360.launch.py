@@ -33,19 +33,5 @@ def generate_launch_description():
             name="livox_lidar_publisher",
             output="screen",
             parameters=livox_ros2_params,
-            remappings=[
-                ('/livox/lidar', '/livox/lidar_raw'),
-            ]
-        ),
-        Node(
-            package='g1_pointcloud_tools',
-            executable='mirror_livox_y',
-            name='mirror_livox_y',
-            output='screen',
-            parameters=[{
-                'input_topic': '/livox/lidar_raw',
-                'output_topic': '/livox/lidar',
-                'output_frame': 'mid360_link',
-            }]
         ),
     ])

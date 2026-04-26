@@ -26,17 +26,17 @@ def generate_launch_description():
         )
     )
 
-    # SLAM
-    rtabmap_launch = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            os.path.join(g1_bringup_share, "launch", "rtab.launch.py")
-        )
-    )
-
     # Robot state
     robot_state = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             os.path.join(g1_bringup_share, "launch", "robot_state.launch.py")
+        )
+    )
+
+    # SLAM
+    rtabmap_launch = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(g1_bringup_share, "launch", "rtab.launch.py")
         )
     )
 
