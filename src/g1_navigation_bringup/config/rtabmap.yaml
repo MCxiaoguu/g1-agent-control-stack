@@ -1,0 +1,19 @@
+rtabmap:
+  ros__parameters:
+    frame_id: pelvis
+    map_frame_id: map
+    odom_frame_id: odom
+    subscribe_rgbd: false
+    subscribe_rgb: true
+    subscribe_depth: true
+    subscribe_scan_cloud: true
+    approx_sync: true
+    queue_size: 30
+    Mem/IncrementalMemory: "true"
+    Mem/InitWMWithAllNodes: "true"
+    Grid/FromDepth: "true"
+    Grid/3D: "true"
+    Grid/RayTracing: "true"
+    Grid/RangeMax: "8.0"
+    Grid/CellSize: "0.05"
+    RGBD/OptimizeFromGraphEnd: "false"
