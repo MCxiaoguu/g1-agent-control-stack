@@ -14,7 +14,7 @@ import os
 import signal
 import sys
 
-from agent.high_level.memory import Memory
+from agent.high_level.memory import Memory, MemoryIO
 from agent.high_level.planner import GeminiAgent
 from agent.interaction.robot_interface import RobotInterface
 from agent.interaction.ros_bridge import RosBridge
@@ -76,7 +76,8 @@ def main() -> None:
 
     monitor = Monitor(ros_bridge)
     executor = ActionExecutor(robot, monitor)
-    memory = Memory()
+    memory_io = MemoryIO(root="artifacts/memory")
+    memory = Memory(io=memory_io)
 
     loop = ReplanLoop(
         agent=agent,
