@@ -260,10 +260,7 @@ class AgentLoop:
         return "success"
 
     def _do_speak(self, text: str) -> None:
-        self._listener.mute(10.0)
-        duration = self._robot.speak(text)
-        if duration > 0:
-            self._listener.mute(duration + 1.0)
+        self._robot.speak(text)
 
     def _refresh_slam(self) -> None:
         pose = self._ros_bridge.get_pose()

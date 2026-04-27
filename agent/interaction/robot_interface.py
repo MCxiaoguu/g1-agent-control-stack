@@ -93,7 +93,7 @@ class RobotInterface:
             is_simulation=False,
             robot_ip=ROBOT_IP,
             dex3=True,
-            controller="GrootLocomotionController",
+            controller="HolosomaLocomotionController", #Change back to GrootLocomotionController. 
             cameras={
                 "head_camera": ZMQCameraConfig(
                     server_address=ROBOT_IP,
