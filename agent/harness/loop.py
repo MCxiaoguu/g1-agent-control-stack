@@ -116,7 +116,7 @@ class ReplanLoop:
                 self._memory.update("status", "idle")
                 return "done"
 
-            motion = result.get("motion", "stop")
+            motion = result["motion"]
             outcome = self._do_action(motion)
             self._memory.update("action", (motion, outcome))
             self._push_dashboard(motion=motion, speech=None)

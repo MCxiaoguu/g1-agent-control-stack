@@ -10,8 +10,6 @@ from agent.high_level.task import PlanResult, Subtask
 
 logger = logging.getLogger(__name__)
 
-_FAIL_SAFE = PlanResult(speech="Something went wrong, I'll wait for instructions.")
-
 
 class HighLevelPlanner:
     """Decomposes objectives into subtasks or speaks to the user.
@@ -63,37 +61,28 @@ class HighLevelPlanner:
 
         contents = history + [current]
 
-        try:
-            response = self._client.models.generate_content(
-                model=self._model_name,
-                contents=contents,
-                config=self._config,
-            )
-        except Exception:
-            logger.exception("Gemini API call failed")
-            return PlanResult(speech=_FAIL_SAFE.speech)
+        response = self._client.models.generate_content(
+            model=self._model_name,
+            contents=contents,
+            config=self._config,
+        )
 
         return self._parse_response(response)
 
     def _parse_response(self, response) -> PlanResult:
-        try:
-            for part in response.candidates[0].content.parts:
-                if part.function_call and part.function_call.name == "plan":
-                    args = dict(part.function_call.args)
-                    subtask = None
-                    if args.get("subtask"):
-                        st = args["subtask"]
-                        subtask = Subtask(
-                            description=st.get("description", ""),
-                            completion_hint=st.get("completion_hint", ""),
-                        )
-                    return PlanResult(
-                        subtask=subtask,
-                        speech=args.get("speech"),
-                        objective=args.get("objective"),
+        for part in response.candidates[0].content.parts:
+            if part.function_call and part.function_call.name == "plan":
+                args = dict(part.function_call.args)
+                subtask = None
+                if args.get("subtask"):
+                    st = args["subtask"]
+                    subtask = Subtask(
+                        description=st.get("description", ""),
+                        completion_hint=st.get("completion_hint", ""),
                     )
-            logger.warning("No plan() call in response, falling back")
-            return PlanResult(speech=_FAIL_SAFE.speech)
-        except Exception:
-            logger.exception("Failed to parse Gemini response")
-            return PlanResult(speech=_FAIL_SAFE.speech)
+                return PlanResult(
+                    subtask=subtask,
+                    speech=args.get("speech"),
+                    objective=args.get("objective"),
+                )
+        raise ValueError("No plan() call in Gemini response")

@@ -371,13 +371,26 @@ class TestLargeScale:
     def _build_patrol_memory(self) -> Memory:
         mem = Memory()
         mem.update("objective", "Patrol floor 2, map all rooms and report anomalies")
-        mem.update("status", "walking")
+        mem.update("status", "executing_subtask")
         mem.update("context",
             "Shift started at 07:00. User asked to do a full sweep of floor 2. "
             "Elevator A is broken, using elevator B. Noticed server room door was "
             "ajar on first pass — flagged for security. Kitchen coffee machine is "
             "out of beans. Lab 102 whiteboard has next week's sprint goals."
         )
+
+        mem.update("conversation", {"role": "user", "text": "Go patrol floor 2 and check all the rooms"})
+        mem.update("conversation", {"role": "model", "text": "Got it, heading to elevator B to get to floor 2."})
+        mem.update("conversation", {"role": "user", "text": "The east hallway might be blocked, be careful"})
+        mem.update("conversation", {"role": "model", "text": "Thanks for the heads up, I will try an alternate route if needed."})
+
+        mem.update("subtask_outcome", ("Walk to elevator B", "done"))
+        mem.update("subtask_outcome", ("Ride elevator to floor 2", "done"))
+        mem.update("subtask_outcome", ("Navigate to hallway east", "failed"))
+        mem.update("current_subtask", Subtask(
+            description="Reroute via hallway west to reach lab 101",
+            completion_hint="Lab 101 door visible",
+        ))
 
         for i, (label, detail) in enumerate(LANDMARKS):
             x = (i % 5) * 3.0 + 0.5
@@ -401,7 +414,11 @@ class TestLargeScale:
         text = patrol.to_prompt_text()
 
         assert "[OBJECTIVE] Patrol floor 2" in text
-        assert "[STATUS] walking" in text
+        assert "[STATUS] executing_subtask" in text
+        assert "[CURRENT SUBTASK] Reroute via hallway west" in text
+        assert "[SUBTASK HISTORY]" in text
+        assert "Walk to elevator B -> done" in text
+        assert "Navigate to hallway east -> failed" in text
         assert "[CONTEXT]" in text
         assert "sprint goals" in text
         assert "[ACTION HISTORY]" in text
@@ -491,7 +508,11 @@ class TestLargeScale:
         text = (memory_dir / "MEMORY.md").read_text()
         assert "# Memory" in text
         assert "Patrol floor 2" in text
-        assert "walking" in text
+        assert "executing_subtask" in text
+        assert "Reroute via hallway west" in text
+        assert "## Subtask History" in text
+        assert "Walk to elevator B" in text
+        assert "Navigate to hallway east" in text
         assert "sprint goals" in text
         assert "## Position" in text
         assert "80% mapped" in text
@@ -499,10 +520,23 @@ class TestLargeScale:
         assert "## Spatial Map" in text
         assert "entrance" in text
         assert "charging_station" in text
+        # conversation NOT in MEMORY.md
+        assert "Go patrol floor 2" not in text
         # all 20 landmarks in spatial map
         spatial_section = text.split("## Spatial Map")[1]
         spatial_rows = [l for l in spatial_section.splitlines() if l.startswith("|") and not l.startswith("| X") and not l.startswith("|--")]
         assert len(spatial_rows) == 20
+
+    def test_large_conversation_file(self, io, memory_dir):
+        """conversation.md is separate and has all turns."""
+        patrol = self._build_patrol_memory()
+        io.save(patrol)
+
+        text = (memory_dir / "conversation.md").read_text()
+        assert "Go patrol floor 2" in text
+        assert "Got it, heading to elevator B" in text
+        assert "east hallway might be blocked" in text
+        assert "alternate route" in text
 
 
 # --- Subtask and Conversation tests ---

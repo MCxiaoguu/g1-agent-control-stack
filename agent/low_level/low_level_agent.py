@@ -9,8 +9,6 @@ from agent.low_level import prompts_low
 
 logger = logging.getLogger(__name__)
 
-_FAIL_SAFE = {"motion": "stop", "done": False}
-
 
 class LowLevelAgent:
     """Picks atomic motion commands to execute a subtask from the high-level planner."""
@@ -48,26 +46,17 @@ class LowLevelAgent:
             frame=frame,
         )
 
-        try:
-            response = self._client.models.generate_content(
-                model=self._model_name,
-                contents=[types.Content(role="user", parts=parts)],
-                config=self._config,
-            )
-        except Exception:
-            logger.exception("Gemini API call failed")
-            return dict(_FAIL_SAFE)
+        response = self._client.models.generate_content(
+            model=self._model_name,
+            contents=[types.Content(role="user", parts=parts)],
+            config=self._config,
+        )
 
-        try:
-            for part in response.candidates[0].content.parts:
-                if part.function_call and part.function_call.name == "act":
-                    args = dict(part.function_call.args)
-                    return {
-                        "motion": args.get("motion", "stop"),
-                        "done": bool(args.get("done", False)),
-                    }
-            logger.warning("No act() call in response, defaulting to stop")
-            return dict(_FAIL_SAFE)
-        except Exception:
-            logger.exception("Failed to parse Gemini response")
-            return dict(_FAIL_SAFE)
+        for part in response.candidates[0].content.parts:
+            if part.function_call and part.function_call.name == "act":
+                args = dict(part.function_call.args)
+                return {
+                    "motion": args["motion"],
+                    "done": bool(args["done"]),
+                }
+        raise ValueError("No act() call in Gemini response")
