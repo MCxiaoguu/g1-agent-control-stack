@@ -19,7 +19,7 @@ class HighLevelPlanner:
     Conversation first, memory last — old turns never change.
     """
 
-    def __init__(self, gemini_api_key: str, model: str = "gemini-2.0-flash"):
+    def __init__(self, gemini_api_key: str, model: str):
         self._api_key = gemini_api_key
         self._model_name = model
         self._client = None
@@ -84,5 +84,6 @@ class HighLevelPlanner:
                     subtask=subtask,
                     speech=args.get("speech"),
                     objective=args.get("objective"),
+                    user_said=args.get("user_said"),
                 )
         raise ValueError("No plan() call in Gemini response")

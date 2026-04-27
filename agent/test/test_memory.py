@@ -56,10 +56,10 @@ class TestMemoryUpdate:
         assert history[0].motion == "walk"
         assert history[1].outcome == "failed"
 
-    def test_update_action_caps_at_20(self, mem):
+    def test_update_action_grows(self, mem):
         for i in range(25):
             mem.update("action", (f"walk_{i}", "success"))
-        assert len(mem.get("action_history")) == 20
+        assert len(mem.get("action_history")) == 25
 
     def test_update_slam(self, mem):
         snap = SlamSnapshot(x=1.0, y=2.0, yaw=90.0, map_summary="hallway")
@@ -302,7 +302,7 @@ class TestPromptFromMemoryMD:
         assert "Exploring the building" in text
         assert "## Position" in text
         assert "x=5.00, y=10.00, yaw=45.0 | main hall" in text
-        assert "## Recent Actions" in text
+        assert "## Action History" in text
         assert "walk" in text
         assert "rotate_left" in text
         assert "## Spatial Map" in text
@@ -384,13 +384,20 @@ class TestLargeScale:
         mem.update("conversation", {"role": "user", "text": "The east hallway might be blocked, be careful"})
         mem.update("conversation", {"role": "model", "text": "Thanks for the heads up, I will try an alternate route if needed."})
 
-        mem.update("subtask_outcome", ("Walk to elevator B", "done"))
-        mem.update("subtask_outcome", ("Ride elevator to floor 2", "done"))
-        mem.update("subtask_outcome", ("Navigate to hallway east", "failed"))
-        mem.update("current_subtask", Subtask(
-            description="Reroute via hallway west to reach lab 101",
-            completion_hint="Lab 101 door visible",
-        ))
+        mem.update("plan", [
+            Subtask(description="Walk to elevator B", completion_hint="Elevator doors visible"),
+            Subtask(description="Ride elevator to floor 2", completion_hint="Floor 2 hallway visible"),
+            Subtask(description="Navigate to hallway east", completion_hint="East end of hallway"),
+            Subtask(description="Reroute via hallway west to reach lab 101", completion_hint="Lab 101 door visible"),
+            Subtask(description="Check lab 101 for anomalies", completion_hint="Lab fully scanned"),
+        ])
+        mem.update("subtask_start", None)
+        mem.update("subtask_finish", "done")
+        mem.update("subtask_start", None)
+        mem.update("subtask_finish", "done")
+        mem.update("subtask_start", None)
+        mem.update("subtask_finish", "failed")
+        mem.update("subtask_start", None)
 
         for i, (label, detail) in enumerate(LANDMARKS):
             x = (i % 5) * 3.0 + 0.5
@@ -415,27 +422,26 @@ class TestLargeScale:
 
         assert "[OBJECTIVE] Patrol floor 2" in text
         assert "[STATUS] executing_subtask" in text
-        assert "[CURRENT SUBTASK] Reroute via hallway west" in text
-        assert "[SUBTASK HISTORY]" in text
-        assert "Walk to elevator B -> done" in text
-        assert "Navigate to hallway east -> failed" in text
+        assert "[SUBTASKS]" in text
+        assert "[done] Walk to elevator B" in text
+        assert "[failed] Navigate to hallway east" in text
+        assert ">>> [active] Reroute via hallway west" in text
+        assert "[pending] Check lab 101" in text
         assert "[CONTEXT]" in text
         assert "sprint goals" in text
         assert "[ACTION HISTORY]" in text
-        # only last 5 actions shown in prompt
         lines = [l for l in text.splitlines() if l.strip().startswith("walk") or l.strip().startswith("stop") or l.strip().startswith("rotate")]
-        assert len(lines) == 5
+        assert len(lines) == 19
         assert "[POSITION] x=12.50 y=6.00 yaw=135.0" in text
         assert "[SPATIAL MAP]" in text
         assert "charging_station" in text
         assert "entrance" in text
 
-    def test_large_memory_action_cap(self):
-        """25 actions inserted, only last 20 kept."""
+    def test_large_memory_action_count(self):
+        """25 actions inserted, 19 unique consecutive stored after dedup."""
         patrol = self._build_patrol_memory()
         history = patrol.get("action_history")
-        assert len(history) == 20
-        assert history[0].motion == PATROL_ACTIONS[5][0]
+        assert len(history) == 19
 
     def test_large_memory_all_landmarks(self):
         """All 20 landmarks stored."""
@@ -488,7 +494,7 @@ class TestLargeScale:
 
         hist_text = (memory_dir / "action_history.md").read_text()
         hist_rows = [l for l in hist_text.splitlines() if l.startswith("| ") and not l.startswith("| #") and not l.startswith("|--")]
-        assert len(hist_rows) == 20
+        assert len(hist_rows) == 19
 
         spatial_text = (memory_dir / "spatial_semantic.md").read_text()
         spatial_rows = [l for l in spatial_text.splitlines() if l.startswith("| ") and not l.startswith("| X") and not l.startswith("|--")]
@@ -509,14 +515,16 @@ class TestLargeScale:
         assert "# Memory" in text
         assert "Patrol floor 2" in text
         assert "executing_subtask" in text
-        assert "Reroute via hallway west" in text
-        assert "## Subtask History" in text
+        assert "## Subtasks" in text
         assert "Walk to elevator B" in text
         assert "Navigate to hallway east" in text
+        assert "Reroute via hallway west" in text
+        assert "active" in text
+        assert "pending" in text
         assert "sprint goals" in text
         assert "## Position" in text
         assert "80% mapped" in text
-        assert "## Recent Actions" in text
+        assert "## Action History" in text
         assert "## Spatial Map" in text
         assert "entrance" in text
         assert "charging_station" in text
@@ -542,40 +550,71 @@ class TestLargeScale:
 # --- Subtask and Conversation tests ---
 
 class TestSubtaskMemory:
-    def test_current_subtask(self, mem):
-        sub = Subtask(description="Navigate to kitchen", completion_hint="See appliances")
-        mem.update("current_subtask", sub)
-        assert mem.get("current_subtask").description == "Navigate to kitchen"
+    def test_plan_sets_subtasks(self, mem):
+        mem.update("plan", [
+            Subtask(description="Go to door", completion_hint="Door visible"),
+            Subtask(description="Open door", completion_hint="Door open"),
+        ])
+        subtasks = mem.get("subtasks")
+        assert len(subtasks) == 2
+        assert subtasks[0].status == "pending"
+        assert subtasks[1].description == "Open door"
 
-    def test_subtask_outcome_clears_current(self, mem):
-        sub = Subtask(description="Go to door")
-        mem.update("current_subtask", sub)
-        mem.update("subtask_outcome", ("Go to door", "done"))
-        assert mem.get("current_subtask") is None
-        assert len(mem.get("subtask_history")) == 1
-        assert mem.get("subtask_history")[0] == ("Go to door", "done")
+    def test_start_activates_first_pending(self, mem):
+        mem.update("plan", [
+            Subtask(description="A"),
+            Subtask(description="B"),
+        ])
+        mem.update("subtask_start", None)
+        subtasks = mem.get("subtasks")
+        assert subtasks[0].status == "active"
+        assert subtasks[1].status == "pending"
+        assert mem.get("active_subtask").description == "A"
 
-    def test_subtask_history_caps_at_10(self, mem):
-        for i in range(15):
-            mem.update("subtask_outcome", (f"task_{i}", "done"))
-        assert len(mem.get("subtask_history")) == 10
-        assert mem.get("subtask_history")[0][0] == "task_5"
+    def test_finish_marks_active(self, mem):
+        mem.update("plan", [Subtask(description="A"), Subtask(description="B")])
+        mem.update("subtask_start", None)
+        mem.update("subtask_finish", "done")
+        subtasks = mem.get("subtasks")
+        assert subtasks[0].status == "done"
+        assert mem.get("active_subtask") is None
 
-    def test_subtask_in_prompt_text(self, mem):
-        mem.update("subtask_outcome", ("Walk to entrance", "done"))
-        mem.update("current_subtask", Subtask(description="Search the room"))
+    def test_full_lifecycle(self, mem):
+        mem.update("plan", [
+            Subtask(description="Step 1"),
+            Subtask(description="Step 2"),
+            Subtask(description="Step 3"),
+        ])
+        mem.update("subtask_start", None)
+        mem.update("subtask_finish", "done")
+        mem.update("subtask_start", None)
+        mem.update("subtask_finish", "failed")
+        mem.update("subtask_start", None)
+        subtasks = mem.get("subtasks")
+        assert subtasks[0].status == "done"
+        assert subtasks[1].status == "failed"
+        assert subtasks[2].status == "active"
+
+    def test_prompt_text_shows_all_statuses(self, mem):
+        mem.update("plan", [
+            Subtask(description="Past task"),
+            Subtask(description="Current task"),
+            Subtask(description="Future task"),
+        ])
+        mem.update("subtask_start", None)
+        mem.update("subtask_finish", "done")
+        mem.update("subtask_start", None)
         text = mem.to_prompt_text()
-        assert "[CURRENT SUBTASK] Search the room" in text
-        assert "[SUBTASK HISTORY]" in text
-        assert "Walk to entrance -> done" in text
+        assert "[SUBTASKS]" in text
+        assert "[done] Past task" in text
+        assert ">>> [active] Current task" in text
+        assert "[pending] Future task" in text
 
-    def test_clear_resets_subtask_not_conversation(self, mem):
-        mem.update("current_subtask", Subtask(description="test"))
-        mem.update("subtask_outcome", ("test", "done"))
+    def test_clear_resets_subtasks_not_conversation(self, mem):
+        mem.update("plan", [Subtask(description="test")])
         mem.update("conversation", {"role": "user", "text": "hello"})
         mem.clear()
-        assert mem.get("current_subtask") is None
-        assert mem.get("subtask_history") == []
+        assert mem.get("subtasks") == []
         assert len(mem.get("conversation")) == 1
 
 
@@ -623,32 +662,48 @@ class TestConversationMemory:
 
 
 class TestSubtaskIO:
-    def test_subtask_in_state_md(self, mem_with_io, memory_dir):
-        mem_with_io.update("current_subtask", Subtask(description="Navigate to lab"))
-        text = (memory_dir / "state.md").read_text()
+    def test_subtasks_in_own_file(self, mem_with_io, memory_dir):
+        mem_with_io.update("plan", [
+            Subtask(description="Navigate to lab", completion_hint="Lab door visible"),
+            Subtask(description="Scan lab", completion_hint="Full rotation done"),
+        ])
+        text = (memory_dir / "subtasks.md").read_text()
         assert "Navigate to lab" in text
+        assert "Scan lab" in text
+        assert "pending" in text
 
-    def test_subtask_history_in_state_md(self, mem_with_io, memory_dir):
-        mem_with_io.update("subtask_outcome", ("Go to door", "done"))
-        mem_with_io.update("subtask_outcome", ("Open door", "failed"))
-        text = (memory_dir / "state.md").read_text()
-        assert "Go to door" in text
-        assert "failed" in text
-
-    def test_subtask_in_memory_md(self, mem_with_io, memory_dir):
-        mem_with_io.update("subtask_outcome", ("Enter building", "done"))
-        mem_with_io.update("current_subtask", Subtask(description="Scan the hallway"))
+    def test_subtasks_in_memory_md(self, mem_with_io, memory_dir):
+        mem_with_io.update("plan", [
+            Subtask(description="Enter building"),
+            Subtask(description="Scan the hallway"),
+        ])
+        mem_with_io.update("subtask_start", None)
+        mem_with_io.update("subtask_finish", "done")
+        mem_with_io.update("subtask_start", None)
         text = (memory_dir / "MEMORY.md").read_text()
-        assert "Scan the hallway" in text
+        assert "done" in text
+        assert "active" in text
         assert "Enter building" in text
+        assert "Scan the hallway" in text
 
     def test_subtask_roundtrip(self, io, memory_dir):
         mem = Memory()
-        mem.update("current_subtask", Subtask(description="Active task"))
-        mem.update("subtask_outcome", ("First task", "done"))
-        mem.update("subtask_outcome", ("Second task", "failed"))
+        mem.update("plan", [
+            Subtask(description="First", completion_hint="hint1"),
+            Subtask(description="Second", completion_hint="hint2"),
+            Subtask(description="Third", completion_hint="hint3"),
+        ])
+        mem.update("subtask_start", None)
+        mem.update("subtask_finish", "done")
+        mem.update("subtask_start", None)
         io.save(mem)
 
         mem2 = Memory()
         io.load(mem2)
-        assert mem2.get("subtask_history") == [("First task", "done"), ("Second task", "failed")]
+        subtasks = mem2.get("subtasks")
+        assert len(subtasks) == 3
+        assert subtasks[0].status == "done"
+        assert subtasks[0].description == "First"
+        assert subtasks[0].completion_hint == "hint1"
+        assert subtasks[1].status == "active"
+        assert subtasks[2].status == "pending"

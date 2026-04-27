@@ -41,7 +41,7 @@ class Memory:
 
     State parts (reset on clear):
       objective, context, status, action_history, slam,
-      spatial_semantic, current_subtask, subtask_history
+      spatial_semantic, subtasks
 
     Session parts (persist across clear):
       conversation — multi-turn history with the user
@@ -57,8 +57,7 @@ class Memory:
         self._action_history: list[ActionRecord] = []
         self._slam: SlamSnapshot | None = None
         self._spatial_semantic: list[SpatialSemanticPair] = []
-        self._current_subtask: Subtask | None = None
-        self._subtask_history: list[tuple[str, str]] = []
+        self._subtasks: list[Subtask] = []
         self._conversation: list[dict] = []
         self._io = io
 
@@ -73,26 +72,35 @@ class Memory:
                 self._status = str(data)
             elif part == "action":
                 motion, outcome = data
+                if self._action_history and self._action_history[-1].motion == motion and self._action_history[-1].outcome == outcome:
+                    return
                 self._action_history.append(
                     ActionRecord(motion=motion, outcome=outcome, timestamp=time.monotonic())
                 )
-                if len(self._action_history) > 20:
-                    self._action_history = self._action_history[-20:]
                 save_key = "action_history"
             elif part == "slam":
                 self._slam = data
             elif part == "spatial_semantic":
                 self._spatial_semantic.append(data)
-            elif part == "current_subtask":
-                self._current_subtask = data
-            elif part == "subtask_outcome":
-                desc, outcome = data
-                self._subtask_history.append((desc, outcome))
-                if len(self._subtask_history) > 10:
-                    self._subtask_history = self._subtask_history[-10:]
-                self._current_subtask = None
-                save_key = "subtask_history"
+            elif part == "plan":
+                self._subtasks = list(data)
+                save_key = "subtasks"
+            elif part == "subtask_start":
+                for st in self._subtasks:
+                    if st.status == "pending":
+                        st.status = "active"
+                        break
+                save_key = "subtasks"
+            elif part == "subtask_finish":
+                outcome = str(data)
+                for st in self._subtasks:
+                    if st.status == "active":
+                        st.status = outcome
+                        break
+                save_key = "subtasks"
             elif part == "conversation":
+                if self._conversation and self._conversation[-1] == data:
+                    return
                 self._conversation.append(data)
             else:
                 logger.warning("Unknown memory part: %s", part)
@@ -115,10 +123,10 @@ class Memory:
                 return self._slam
             elif part == "spatial_semantic":
                 return list(self._spatial_semantic)
-            elif part == "current_subtask":
-                return self._current_subtask
-            elif part == "subtask_history":
-                return list(self._subtask_history)
+            elif part == "subtasks":
+                return list(self._subtasks)
+            elif part == "active_subtask":
+                return next((st for st in self._subtasks if st.status == "active"), None)
             elif part == "conversation":
                 return list(self._conversation)
             else:
@@ -148,16 +156,15 @@ class Memory:
             if self._context:
                 sections.append(f"[CONTEXT] {self._context}")
 
-            if self._current_subtask:
-                sections.append(f"[CURRENT SUBTASK] {self._current_subtask.description}")
-
-            if self._subtask_history:
-                lines = [f"  {desc} -> {outcome}" for desc, outcome in self._subtask_history[-5:]]
-                sections.append("[SUBTASK HISTORY]\n" + "\n".join(lines))
+            if self._subtasks:
+                lines = []
+                for st in self._subtasks:
+                    marker = ">>>" if st.status == "active" else "   "
+                    lines.append(f"  {marker} [{st.status}] {st.description}")
+                sections.append("[SUBTASKS]\n" + "\n".join(lines))
 
             if self._action_history:
-                recent = self._action_history[-5:]
-                lines = [f"  {r.motion} -> {r.outcome}" for r in recent]
+                lines = [f"  {r.motion} -> {r.outcome}" for r in self._action_history]
                 sections.append("[ACTION HISTORY]\n" + "\n".join(lines))
 
             if self._slam:
@@ -185,8 +192,7 @@ class Memory:
             self._action_history.clear()
             self._slam = None
             self._spatial_semantic.clear()
-            self._current_subtask = None
-            self._subtask_history.clear()
+            self._subtasks.clear()
             # conversation intentionally NOT cleared — it's session-level
 
 class MemoryIO:
@@ -206,6 +212,7 @@ class MemoryIO:
     def save(self, memory: Memory) -> None:
         with memory._lock:
             self._write_state(memory)
+            self._write_subtasks(memory)
             self._write_action_history(memory)
             self._write_spatial_semantic(memory)
             self._write_slam(memory)
@@ -215,6 +222,7 @@ class MemoryIO:
     def load(self, memory: Memory) -> None:
         with memory._lock:
             self._read_state(memory)
+            self._read_subtasks(memory)
             self._read_action_history(memory)
             self._read_spatial_semantic(memory)
             self._read_slam(memory)
@@ -222,8 +230,10 @@ class MemoryIO:
 
     def save_part(self, memory: Memory, part: str) -> None:
         with memory._lock:
-            if part in ("objective", "context", "status", "current_subtask", "subtask_history"):
+            if part in ("objective", "context", "status"):
                 self._write_state(memory)
+            elif part == "subtasks":
+                self._write_subtasks(memory)
             elif part == "action_history":
                 self._write_action_history(memory)
             elif part == "spatial_semantic":
@@ -244,29 +254,24 @@ class MemoryIO:
             "",
             f"**Status:** {memory._status}",
             "",
-        ]
-
-        if memory._current_subtask:
-            lines += [f"**Current Subtask:** {memory._current_subtask.description}", ""]
-
-        if memory._subtask_history:
-            lines += [
-                "## Subtask History",
-                "",
-                "| Subtask | Outcome |",
-                "|---------|---------|",
-            ]
-            for desc, outcome in memory._subtask_history:
-                lines.append(f"| {desc} | {outcome} |")
-            lines.append("")
-
-        lines += [
             "## Context",
             "",
             memory._context or "(empty)",
             "",
         ]
         (self._root / "state.md").write_text("\n".join(lines))
+
+    def _write_subtasks(self, memory: Memory) -> None:
+        lines = [
+            "# Subtasks",
+            "",
+            "| # | Status | Description | Completion Hint |",
+            "|---|--------|-------------|-----------------|",
+        ]
+        for i, st in enumerate(memory._subtasks, 1):
+            lines.append(f"| {i} | {st.status} | {st.description} | {st.completion_hint} |")
+        lines.append("")
+        (self._root / "subtasks.md").write_text("\n".join(lines))
 
     def _write_action_history(self, memory: Memory) -> None:
         lines = [
@@ -307,18 +312,15 @@ class MemoryIO:
             "",
         ]
 
-        if memory._current_subtask:
-            lines += [f"**Current Subtask:** {memory._current_subtask.description}", ""]
-
-        if memory._subtask_history:
+        if memory._subtasks:
             lines += [
-                "## Subtask History",
+                "## Subtasks",
                 "",
-                "| Subtask | Outcome |",
-                "|---------|---------|",
+                "| # | Status | Description |",
+                "|---|--------|-------------|",
             ]
-            for desc, outcome in memory._subtask_history:
-                lines.append(f"| {desc} | {outcome} |")
+            for i, st in enumerate(memory._subtasks, 1):
+                lines.append(f"| {i} | {st.status} | {st.description} |")
             lines.append("")
 
         if memory._context:
@@ -334,14 +336,13 @@ class MemoryIO:
             ]
 
         if memory._action_history:
-            recent = memory._action_history[-5:]
             lines += [
-                "## Recent Actions",
+                "## Action History",
                 "",
                 "| Motion | Outcome |",
                 "|--------|---------|",
             ]
-            for r in recent:
+            for r in memory._action_history:
                 lines.append(f"| {r.motion} | {r.outcome} |")
             lines.append("")
 
@@ -394,6 +395,22 @@ class MemoryIO:
             elif line.startswith("**model:**"):
                 memory._conversation.append({"role": "model", "text": line.split("**model:**", 1)[1].strip()})
 
+    def _read_subtasks(self, memory: Memory) -> None:
+        path = self._root / "subtasks.md"
+        if not path.exists():
+            return
+        memory._subtasks = []
+        for line in path.read_text().splitlines():
+            if not line.startswith("|") or line.startswith("| #") or line.startswith("|--"):
+                continue
+            parts = [c.strip() for c in line.split("|")[1:-1]]
+            if len(parts) >= 4:
+                memory._subtasks.append(Subtask(
+                    description=parts[2],
+                    completion_hint=parts[3],
+                    status=parts[1],
+                ))
+
     def _read_state(self, memory: Memory) -> None:
         path = self._root / "state.md"
         if not path.exists():
@@ -404,21 +421,6 @@ class MemoryIO:
                 memory._objective = line.split("**Objective:**", 1)[1].strip() or "Await instruction"
             elif line.startswith("**Status:**"):
                 memory._status = line.split("**Status:**", 1)[1].strip() or "idle"
-            elif line.startswith("**Current Subtask:**"):
-                desc = line.split("**Current Subtask:**", 1)[1].strip()
-                if desc:
-                    memory._current_subtask = Subtask(description=desc)
-
-        if "## Subtask History" in text:
-            sh_section = text.split("## Subtask History", 1)[1]
-            if "## Context" in sh_section:
-                sh_section = sh_section.split("## Context", 1)[0]
-            memory._subtask_history = []
-            for line in sh_section.splitlines():
-                if line.startswith("|") and not line.startswith("| Subtask") and not line.startswith("|--"):
-                    parts = [c.strip() for c in line.split("|")[1:-1]]
-                    if len(parts) >= 2:
-                        memory._subtask_history.append((parts[0], parts[1]))
 
         ctx_marker = "## Context"
         if ctx_marker in text:

@@ -1,3 +1,7 @@
+RULES:
+1. no cap on text.
+2. use gemini-robotics-er-1.6-preview for all gemini default model. 
+
 # Agent Architecture
 
 ## Two-Loop Design

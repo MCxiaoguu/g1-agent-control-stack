@@ -1,20 +1,25 @@
-"""Two-level coordinator: high-level planner decomposes into subtasks,
-low-level agent executes each with atomic motions.
+"""Concurrent two-thread coordinator.
 
-High-level: queries the planner, which returns EITHER a subtask OR speech.
-  - Subtask: handed to execute_subtask(), which runs the low-level agent loop.
-  - Speech: played synchronously, then back to the top of the plan loop.
+High-level thread: monitors voice, queries planner on schedule or immediately
+on voice interrupt. Planner calls run in a background thread so voice detection
+is never blocked by an in-flight LLM call — stale results are discarded.
 
-Low-level: given a subtask, picks motions (walk/rotate/stop) each cycle.
-  Signals done when subtask is complete, or returns failed/preempted.
+Low-level thread: polls memory for active subtask each cycle. If present,
+gets action from LLM → executes motion → writes outcome. If subtask changes
+underneath it, picks up the new one on next tick.
+
+Memory is the shared coordination surface. Both threads read/write it
+via the thread-safe Memory API.
 """
 
 import logging
+import threading
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
 
 from agent.high_level.memory import Memory, SlamSnapshot
 from agent.high_level.planner import HighLevelPlanner
-from agent.high_level.task import Subtask
+from agent.high_level.task import PlanResult, Subtask
 from agent.interaction.robot_interface import RobotInterface
 from agent.interaction.ros_bridge import RosBridge
 from agent.low_level.executor import ActionExecutor
@@ -25,7 +30,7 @@ from agent.logger import DashboardServer
 logger = logging.getLogger(__name__)
 
 
-class ReplanLoop:
+class AgentLoop:
 
     def __init__(
         self,
@@ -39,7 +44,7 @@ class ReplanLoop:
         dashboard: DashboardServer,
         replan_interval: float = 5.0,
         action_duration: float = 15.0,
-        subtask_timeout: float = 60.0,
+        voice_poll_interval: float = 0.1,
     ):
         self._planner = planner
         self._low_level = low_level
@@ -51,57 +56,154 @@ class ReplanLoop:
         self._dashboard = dashboard
         self._replan_interval = replan_interval
         self._action_duration = action_duration
-        self._subtask_timeout = subtask_timeout
+        self._voice_poll_interval = voice_poll_interval
         self._shutdown = False
+        self._replan_now = threading.Event()
+        self._planner_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="planner")
+        self._generation = 0
+        self._gen_lock = threading.Lock()
 
     def run(self) -> None:
-        logger.info("ReplanLoop starting")
+        logger.info("AgentLoop starting (high-level + low-level threads)")
+        low_thread = threading.Thread(target=self._low_level_loop, daemon=True, name="low-level")
+        low_thread.start()
+        high_thread = threading.Thread(target=self._high_level_loop, daemon=True, name="high-level")
+        high_thread.start()
         try:
             while not self._shutdown:
-                self._plan_cycle()
+                time.sleep(0.2)
         except KeyboardInterrupt:
             pass
 
     def stop(self) -> None:
         self._shutdown = True
+        self._replan_now.set()
         self._executor.stop()
         self._listener.stop()
         self._ros_bridge.stop()
+        self._planner_pool.shutdown(wait=False)
 
-    # --- high-level: subtask XOR speech ---
+    # --- high-level thread ---
 
-    def _plan_cycle(self) -> None:
-        self._refresh_slam()
-        audio_bytes = self._listener.flush_audio()
+    def _high_level_loop(self) -> None:
+        while not self._shutdown:
+            self._replan_now.clear()
+
+            self._refresh_slam()
+            audio_bytes = self._listener.flush_audio()
+            future = self._submit_planner_call(audio_bytes)
+
+            # Poll for voice while planner call is in flight
+            while not future.done() and not self._shutdown:
+                time.sleep(self._voice_poll_interval)
+                new_audio = self._listener.flush_audio()
+                if new_audio is not None and len(new_audio) > 44:
+                    logger.info("Voice detected during planner call, discarding stale result")
+                    self._invalidate_generation()
+                    self._preempt_active_subtask()
+                    # Immediately start a new call with the voice audio
+                    self._refresh_slam()
+                    future = self._submit_planner_call(new_audio)
+
+            if self._shutdown:
+                break
+
+            result, gen = future.result()
+            if not self._is_current_generation(gen):
+                continue
+
+            self._apply_plan_result(result)
+
+            # Wait for replan_interval, polling for voice
+            deadline = time.monotonic() + self._replan_interval
+            while time.monotonic() < deadline and not self._replan_now.is_set() and not self._shutdown:
+                new_audio = self._listener.flush_audio()
+                if new_audio is not None and len(new_audio) > 44:
+                    logger.info("Voice detected, triggering immediate replan")
+                    self._preempt_active_subtask()
+                    self._refresh_slam()
+                    future = self._submit_planner_call(new_audio)
+                    # Wait for this call, still polling for more voice
+                    while not future.done() and not self._shutdown:
+                        time.sleep(self._voice_poll_interval)
+                        newer_audio = self._listener.flush_audio()
+                        if newer_audio is not None and len(newer_audio) > 44:
+                            logger.info("Another voice during planner call, restarting")
+                            self._invalidate_generation()
+                            self._preempt_active_subtask()
+                            self._refresh_slam()
+                            future = self._submit_planner_call(newer_audio)
+                    if not self._shutdown:
+                        result, gen = future.result()
+                        if self._is_current_generation(gen):
+                            self._apply_plan_result(result)
+                    break
+                time.sleep(self._voice_poll_interval)
+
+    def _submit_planner_call(self, audio_bytes: bytes) -> Future:
         memory_text = self._memory.to_prompt_text()
         conversation = self._memory.get("conversation")
+        with self._gen_lock:
+            self._generation += 1
+            gen = self._generation
+        def call():
+            result = self._planner.get_plan(
+                memory_text=memory_text,
+                audio_bytes=audio_bytes,
+                conversation=conversation,
+            )
+            return result, gen
+        return self._planner_pool.submit(call)
 
-        result = self._planner.get_plan(
-            memory_text=memory_text,
-            audio_bytes=audio_bytes,
-            conversation=conversation,
+    def _invalidate_generation(self) -> None:
+        with self._gen_lock:
+            self._generation += 1
+
+    def _is_current_generation(self, gen: int) -> bool:
+        with self._gen_lock:
+            return gen == self._generation
+
+    def _apply_plan_result(self, result: PlanResult) -> None:
+        if result.user_said:
+            self._memory.update("conversation", {"role": "user", "text": result.user_said})
+        if result.objective and result.objective.strip():
+            self._memory.update("objective", result.objective.strip())
+
+        has_speech = result.speech and result.speech.strip()
+        has_subtask = result.subtask is not None
+
+        if has_speech:
+            self._memory.update("conversation", {"role": "model", "text": result.speech})
+            if has_subtask:
+                threading.Thread(target=self._do_speak, args=(result.speech,), daemon=True, name="tts").start()
+            else:
+                self._do_speak(result.speech)
+
+        if has_subtask:
+            self._preempt_active_subtask()
+            self._memory.update("plan", [result.subtask])
+            self._memory.update("subtask_start", None)
+            self._memory.update("status", "executing_subtask")
+
+        self._push_dashboard(
+            motion="stop",
+            speech=result.speech if has_speech else None,
         )
 
-        if result.objective and result.objective.strip():
-            self._memory.update("objective", result.objective.strip()[:500])
+    def _preempt_active_subtask(self) -> None:
+        active = self._memory.get("active_subtask")
+        if active:
+            self._memory.update("subtask_finish", "preempted")
 
-        if result.speech and result.speech.strip():
-            self._memory.update("conversation", {"role": "model", "text": result.speech})
-            self._do_speak(result.speech)
-            self._push_dashboard(motion="stop", speech=result.speech)
-        elif result.subtask:
-            outcome = self._execute_subtask(result.subtask)
-            self._memory.update("subtask_outcome", (result.subtask.description, outcome))
-            self._push_dashboard(motion="stop", speech=None)
+    # --- low-level thread ---
 
-    # --- low-level: motion + done flag ---
+    def _low_level_loop(self) -> None:
+        while not self._shutdown:
+            subtask = self._memory.get("active_subtask")
+            if subtask is None:
+                time.sleep(self._voice_poll_interval)
+                continue
 
-    def _execute_subtask(self, subtask: Subtask) -> str:
-        self._memory.update("current_subtask", subtask)
-        self._memory.update("status", "executing_subtask")
-        deadline = time.monotonic() + self._subtask_timeout
-
-        while not self._shutdown and time.monotonic() < deadline:
             self._refresh_slam()
             frame = self._robot.get_camera_frame()
             memory_text = self._memory.to_prompt_text()
@@ -112,9 +214,17 @@ class ReplanLoop:
                 memory_text=memory_text,
             )
 
+            if self._shutdown:
+                break
+
+            if self._memory.get("active_subtask") is None:
+                continue
+
             if result.get("done"):
+                self._memory.update("subtask_finish", "done")
                 self._memory.update("status", "idle")
-                return "done"
+                self._replan_now.set()
+                continue
 
             motion = result["motion"]
             outcome = self._do_action(motion)
@@ -122,14 +232,11 @@ class ReplanLoop:
             self._push_dashboard(motion=motion, speech=None)
 
             if outcome == "failed":
+                self._memory.update("subtask_finish", "failed")
                 self._memory.update("status", "idle")
-                return "failed"
+                self._replan_now.set()
 
-        self._memory.update("status", "idle")
-        logger.warning("Subtask timed out: %s", subtask.description)
-        return "timeout"
-
-    # --- shared helpers (unchanged from original) ---
+    # --- shared helpers ---
 
     def _do_action(self, motion: str) -> str:
         handle = self._executor.submit_motion(motion, duration=self._action_duration)
@@ -139,7 +246,7 @@ class ReplanLoop:
             return "success"
 
         if handle.status == ActionStatus.FAILED:
-            logger.warning("Low-level reports FAILED, returning to planner")
+            logger.warning("Low-level reports FAILED")
             return "failed"
 
         return "success"

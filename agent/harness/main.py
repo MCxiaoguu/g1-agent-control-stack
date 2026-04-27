@@ -21,7 +21,7 @@ from agent.interaction.ros_bridge import RosBridge
 from agent.low_level.executor import ActionExecutor
 from agent.low_level.low_level_agent import LowLevelAgent
 from agent.low_level.monitor import Monitor
-from agent.harness.loop import ReplanLoop
+from agent.harness.loop import AgentLoop
 from agent.harness.voice import RemoteVoiceListener, VoiceListener
 from agent.logger import DashboardServer
 
@@ -84,7 +84,7 @@ def main() -> None:
     memory_io = MemoryIO(root="artifacts/memory")
     memory = Memory(io=memory_io)
 
-    loop = ReplanLoop(
+    loop = AgentLoop(
         planner=planner,
         low_level=low_level,
         executor=executor,

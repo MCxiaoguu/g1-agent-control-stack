@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 class LowLevelAgent:
     """Picks atomic motion commands to execute a subtask from the high-level planner."""
 
-    def __init__(self, gemini_api_key: str, model: str = "gemini-2.0-flash"):
+    def __init__(self, gemini_api_key: str, model: str = "gemini-robotics-er-1.6-preview"):
         self._api_key = gemini_api_key
         self._model_name = model
         self._client = None

@@ -4,3 +4,4 @@ build/
 install/
 log/
 artifacts/memory/for_test/*
+artifacts/memory/dummy_test/*

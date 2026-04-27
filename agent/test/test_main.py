@@ -34,7 +34,7 @@ class TestSpeakInBackground:
         pass
 
 
-class TestReplanLoop:
+class TestAgentLoop:
     def test_planner_called_each_cycle(self):
         pass
 
