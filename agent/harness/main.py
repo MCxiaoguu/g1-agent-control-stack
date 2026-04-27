@@ -35,6 +35,7 @@ def main() -> None:
     parser.add_argument("--log-level", type=str, default="INFO",
                         choices=["DEBUG", "INFO", "WARNING", "ERROR"])
     parser.add_argument("--dryrun", action="store_true")
+    parser.add_argument("--controller", type=str, default="sdk", choices=["sdk", "groot"])
     parser.add_argument("--mic-server", type=str, default=None)
     args = parser.parse_args()
 
@@ -54,10 +55,16 @@ def main() -> None:
     if not gemini_key:
         sys.exit("Error: GEMINI_API_KEY environment variable not set")
 
+    # Early signal handler so Ctrl+C always works, even during setup
+    def early_exit(sig, frame):
+        logger.info("Ctrl+C during setup, exiting")
+        sys.exit(1)
+    signal.signal(signal.SIGINT, early_exit)
+
     # --- Connect subsystems ---
-    robot = RobotInterface(dryrun=args.dryrun, openai_api_key=openai_key)
+    robot = RobotInterface(dryrun=args.dryrun, openai_api_key=openai_key, controller=args.controller)
     robot.connect()
-    logger.info("Robot connected%s", " [dryrun]" if args.dryrun else "")
+    logger.info("Robot connected (controller=%s%s)", args.controller, ", dryrun" if args.dryrun else "")
 
     listener = RemoteVoiceListener(server_url=args.mic_server) if args.mic_server else VoiceListener()
     listener.start()
@@ -96,8 +103,18 @@ def main() -> None:
         replan_interval=args.replan_time,
     )
 
+    stopped = False
+
     def handle_signal(sig, frame):
-        loop.stop()
+        nonlocal stopped
+        if not stopped:
+            logger.info("Ctrl+C: stopping agent (robot will stand). Press Ctrl+C again to disconnect.")
+            loop.stop()
+            stopped = True
+        else:
+            logger.info("Ctrl+C: disconnecting (robot will collapse)")
+            robot.disconnect()
+            sys.exit(0)
 
     signal.signal(signal.SIGINT, handle_signal)
 
@@ -106,7 +123,7 @@ def main() -> None:
 
     loop.run()
 
-    logger.info("Agent stopped")
+    logger.info("Agent stopped — robot is standing")
     input("\nSecure robot in harness, then press ENTER to disconnect "
           "(WARNING: robot will collapse)...")
     robot.disconnect()

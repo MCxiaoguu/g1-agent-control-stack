@@ -23,10 +23,14 @@ Each cycle you receive:
 
 You must respond with exactly one call to the `act` tool:
 
-  motion: One of "walk", "rotate_left", "rotate_right", "stop".
+  motion: A locomotion or gesture command.
+    Locomotion:
     - "walk" moves you forward for roughly 2 seconds.
     - "rotate_left" / "rotate_right" turn you in place for roughly 2 seconds.
     - "stop" holds position.
+    Gestures (upper body only, takes ~3 seconds):
+    - "wave_hand", "shake_hand", "clap", "high five", "hands up",
+      "hug", "heart", "reject", "high wave".
 
   done: Set to true when you believe the subtask is complete (based on what you \
 see and the completion hint). Set to false otherwise.
@@ -54,8 +58,12 @@ def build_tools() -> list:
                     properties={
                         "motion": types.Schema(
                             type=types.Type.STRING,
-                            enum=["stop", "walk", "rotate_left", "rotate_right"],
-                            description="A motion command.",
+                            enum=[
+                                "stop", "walk", "rotate_left", "rotate_right",
+                                "wave_hand", "shake_hand", "clap", "high five",
+                                "hands up", "hug", "heart", "reject", "high wave",
+                            ],
+                            description="A motion or gesture command.",
                         ),
                         "done": types.Schema(
                             type=types.Type.BOOLEAN,

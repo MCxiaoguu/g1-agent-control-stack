@@ -69,11 +69,8 @@ class AgentLoop:
         low_thread.start()
         high_thread = threading.Thread(target=self._high_level_loop, daemon=True, name="high-level")
         high_thread.start()
-        try:
-            while not self._shutdown:
-                time.sleep(0.2)
-        except KeyboardInterrupt:
-            pass
+        while not self._shutdown:
+            time.sleep(0.2)
 
     def stop(self) -> None:
         self._shutdown = True
@@ -87,58 +84,61 @@ class AgentLoop:
 
     def _high_level_loop(self) -> None:
         while not self._shutdown:
-            self._replan_now.clear()
+            try:
+                self._high_level_tick()
+            except Exception:
+                logger.exception("High-level tick failed, retrying")
+                time.sleep(1.0)
 
-            self._refresh_slam()
-            audio_bytes = self._listener.flush_audio()
-            future = self._submit_planner_call(audio_bytes)
+    def _high_level_tick(self) -> None:
+        self._replan_now.clear()
 
-            # Poll for voice while planner call is in flight
-            while not future.done() and not self._shutdown:
-                time.sleep(self._voice_poll_interval)
-                new_audio = self._listener.flush_audio()
-                if new_audio is not None and len(new_audio) > 44:
-                    logger.info("Voice detected during planner call, discarding stale result")
-                    self._invalidate_generation()
-                    self._preempt_active_subtask()
-                    # Immediately start a new call with the voice audio
-                    self._refresh_slam()
-                    future = self._submit_planner_call(new_audio)
+        self._refresh_slam()
+        audio_bytes = self._listener.flush_audio()
+        future = self._submit_planner_call(audio_bytes)
 
-            if self._shutdown:
+        while not future.done() and not self._shutdown:
+            time.sleep(self._voice_poll_interval)
+            new_audio = self._listener.flush_audio()
+            if new_audio is not None and len(new_audio) > 44:
+                logger.info("Voice detected during planner call, discarding stale result")
+                self._invalidate_generation()
+                self._preempt_active_subtask()
+                self._refresh_slam()
+                future = self._submit_planner_call(new_audio)
+
+        if self._shutdown:
+            return
+
+        result, gen = future.result()
+        if not self._is_current_generation(gen):
+            return
+
+        self._apply_plan_result(result)
+
+        deadline = time.monotonic() + self._replan_interval
+        while time.monotonic() < deadline and not self._replan_now.is_set() and not self._shutdown:
+            new_audio = self._listener.flush_audio()
+            if new_audio is not None and len(new_audio) > 44:
+                logger.info("Voice detected, triggering immediate replan")
+                self._preempt_active_subtask()
+                self._refresh_slam()
+                future = self._submit_planner_call(new_audio)
+                while not future.done() and not self._shutdown:
+                    time.sleep(self._voice_poll_interval)
+                    newer_audio = self._listener.flush_audio()
+                    if newer_audio is not None and len(newer_audio) > 44:
+                        logger.info("Another voice during planner call, restarting")
+                        self._invalidate_generation()
+                        self._preempt_active_subtask()
+                        self._refresh_slam()
+                        future = self._submit_planner_call(newer_audio)
+                if not self._shutdown:
+                    result, gen = future.result()
+                    if self._is_current_generation(gen):
+                        self._apply_plan_result(result)
                 break
-
-            result, gen = future.result()
-            if not self._is_current_generation(gen):
-                continue
-
-            self._apply_plan_result(result)
-
-            # Wait for replan_interval, polling for voice
-            deadline = time.monotonic() + self._replan_interval
-            while time.monotonic() < deadline and not self._replan_now.is_set() and not self._shutdown:
-                new_audio = self._listener.flush_audio()
-                if new_audio is not None and len(new_audio) > 44:
-                    logger.info("Voice detected, triggering immediate replan")
-                    self._preempt_active_subtask()
-                    self._refresh_slam()
-                    future = self._submit_planner_call(new_audio)
-                    # Wait for this call, still polling for more voice
-                    while not future.done() and not self._shutdown:
-                        time.sleep(self._voice_poll_interval)
-                        newer_audio = self._listener.flush_audio()
-                        if newer_audio is not None and len(newer_audio) > 44:
-                            logger.info("Another voice during planner call, restarting")
-                            self._invalidate_generation()
-                            self._preempt_active_subtask()
-                            self._refresh_slam()
-                            future = self._submit_planner_call(newer_audio)
-                    if not self._shutdown:
-                        result, gen = future.result()
-                        if self._is_current_generation(gen):
-                            self._apply_plan_result(result)
-                    break
-                time.sleep(self._voice_poll_interval)
+            time.sleep(self._voice_poll_interval)
 
     def _submit_planner_call(self, audio_bytes: bytes) -> Future:
         memory_text = self._memory.to_prompt_text()
@@ -199,42 +199,50 @@ class AgentLoop:
 
     def _low_level_loop(self) -> None:
         while not self._shutdown:
-            subtask = self._memory.get("active_subtask")
-            if subtask is None:
-                time.sleep(self._voice_poll_interval)
-                continue
+            try:
+                self._low_level_tick()
+            except Exception:
+                logger.exception("Low-level tick failed, retrying")
+                self._executor.stop()
+                time.sleep(1.0)
 
-            self._refresh_slam()
-            frame = self._robot.get_camera_frame()
-            memory_text = self._memory.to_prompt_text()
+    def _low_level_tick(self) -> None:
+        subtask = self._memory.get("active_subtask")
+        if subtask is None:
+            time.sleep(self._voice_poll_interval)
+            return
 
-            result = self._low_level.get_action(
-                subtask=subtask.description,
-                frame=frame,
-                memory_text=memory_text,
-            )
+        self._refresh_slam()
+        frame = self._robot.get_camera_frame()
+        memory_text = self._memory.to_prompt_text()
 
-            if self._shutdown:
-                break
+        result = self._low_level.get_action(
+            subtask=subtask.description,
+            frame=frame,
+            memory_text=memory_text,
+        )
 
-            if self._memory.get("active_subtask") is None:
-                continue
+        if self._shutdown:
+            return
 
-            if result.get("done"):
-                self._memory.update("subtask_finish", "done")
-                self._memory.update("status", "idle")
-                self._replan_now.set()
-                continue
+        if self._memory.get("active_subtask") is None:
+            return
 
-            motion = result["motion"]
-            outcome = self._do_action(motion)
-            self._memory.update("action", (motion, outcome))
-            self._push_dashboard(motion=motion, speech=None)
+        if result.get("done"):
+            self._memory.update("subtask_finish", "done")
+            self._memory.update("status", "idle")
+            self._replan_now.set()
+            return
 
-            if outcome == "failed":
-                self._memory.update("subtask_finish", "failed")
-                self._memory.update("status", "idle")
-                self._replan_now.set()
+        motion = result["motion"]
+        outcome = self._do_action(motion)
+        self._memory.update("action", (motion, outcome))
+        self._push_dashboard(motion=motion, speech=None)
+
+        if outcome == "failed":
+            self._memory.update("subtask_finish", "failed")
+            self._memory.update("status", "idle")
+            self._replan_now.set()
 
     # --- shared helpers ---
 

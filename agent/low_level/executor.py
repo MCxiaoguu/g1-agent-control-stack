@@ -89,6 +89,21 @@ class StopAction(Action):
             robot.send_locomotion_command(0.0, 0.0, 0.0, 0.0)
 
 
+class GestureAction(Action):
+    def __init__(self, name: str):
+        self._name = name
+
+    def execute(self, robot, cancel_event, duration):
+        robot.execute_gesture(self._name)
+        # Wait for gesture to settle, checking for cancellation
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and not cancel_event.is_set():
+            time.sleep(0.05)
+
+    def cleanup(self, robot, was_cancelled):
+        robot.send_locomotion_command(0.0, 0.0, 0.0, 0.0)
+
+
 class ActionHandle:
     """Per-submission result handle. Scoped so old threads can't pollute new submissions."""
 
@@ -122,6 +137,13 @@ class ActionExecutor:
         self._current_cancel: threading.Event | None = None
         self._lock = threading.Lock()
 
+    GESTURE_NAMES = {
+        "wave_hand", "shake_hand", "release arm", "two-hand kiss",
+        "left kiss", "right kiss", "hands up", "clap", "high five",
+        "hug", "heart", "right heart", "reject", "right hand up",
+        "x-ray", "face wave", "high wave",
+    }
+
     def submit_motion(self, motion: str, duration: float) -> ActionHandle:
         """Translate a motion string and start execution. Returns a handle to wait on."""
         motion_map = {
@@ -130,11 +152,17 @@ class ActionExecutor:
             "rotate_right": lambda: RotateAction(direction="right"),
             "stop": StopAction,
         }
-        factory = motion_map.get(motion, StopAction)
-        if motion not in motion_map:
+
+        if motion in motion_map:
+            action = motion_map[motion]()
+        elif motion in self.GESTURE_NAMES:
+            action = GestureAction(motion)
+        else:
             logger.warning("Unknown motion '%s', defaulting to stop", motion)
+            action = StopAction()
+
         self._monitor.set_active_motion(motion)
-        return self._submit(factory(), duration)
+        return self._submit(action, duration)
 
     def stop(self) -> None:
         """Cancel current action and send an immediate stop command."""
