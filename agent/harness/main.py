@@ -55,15 +55,21 @@ def main() -> None:
     if not gemini_key:
         sys.exit("Error: GEMINI_API_KEY environment variable not set")
 
-    # Early signal handler so Ctrl+C always works, even during setup
-    def early_exit(sig, frame):
-        logger.info("Ctrl+C during setup, exiting")
-        sys.exit(1)
-    signal.signal(signal.SIGINT, early_exit)
+    shutdown_requested = False
+
+    def handle_signal(sig, frame):
+        nonlocal shutdown_requested
+        shutdown_requested = True
+
+    signal.signal(signal.SIGINT, handle_signal)
 
     # --- Connect subsystems ---
     robot = RobotInterface(dryrun=args.dryrun, openai_api_key=openai_key, controller=args.controller)
-    robot.connect()
+    try:
+        robot.connect()
+    except Exception:
+        logger.exception("Failed to connect to robot")
+        os._exit(1)
     logger.info("Robot connected (controller=%s%s)", args.controller, ", dryrun" if args.dryrun else "")
 
     listener = RemoteVoiceListener(server_url=args.mic_server) if args.mic_server else VoiceListener()
@@ -103,27 +109,22 @@ def main() -> None:
         replan_interval=args.replan_time,
     )
 
-    stopped = False
-
-    def handle_signal(sig, frame):
-        nonlocal stopped
-        if not stopped:
-            logger.info("Ctrl+C: stopping agent (robot will stand). Press Ctrl+C again to disconnect.")
-            loop.stop()
-            stopped = True
-        else:
-            logger.info("Ctrl+C: disconnecting (robot will collapse)")
-            robot.disconnect()
-            sys.exit(0)
-
-    signal.signal(signal.SIGINT, handle_signal)
+    if shutdown_requested:
+        logger.info("Shutdown requested during setup")
+        robot.disconnect()
+        return
 
     input("\nAll systems ready. Unhook robot from harness, then press ENTER to start agent...")
     logger.info("Agent starting")
 
-    loop.run()
+    try:
+        loop.run()
+    except KeyboardInterrupt:
+        pass
 
-    logger.info("Agent stopped — robot is standing")
+    logger.info("Stopping agent...")
+    loop.stop()
+
     input("\nSecure robot in harness, then press ENTER to disconnect "
           "(WARNING: robot will collapse)...")
     robot.disconnect()
