@@ -178,3 +178,58 @@ class RemoteVoiceListener:
                             len(wav_bytes) / 1024)
 
             self._stop_event.wait(self._poll_interval)
+
+
+# Minimal WAV: 44-byte header + 160 bytes of silence (10ms @ 16kHz)
+_SILENCE_WAV = _encode_wav_from_pcm16(b"\x00" * 160, 16000)
+
+
+class TypedVoiceListener:
+    """Keyboard input as voice: type commands in terminal.
+
+    Drop-in replacement for VoiceListener. Typed text is stored and
+    retrievable via `get_typed_text()`. `flush_audio()` returns a
+    minimal silent WAV to trigger voice detection in the loop.
+    """
+
+    def __init__(self):
+        self._pending_text: str | None = None
+        self._lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        self._stop_event.clear()
+        self._thread = threading.Thread(target=self._input_loop, daemon=True, name="typed-voice")
+        self._thread.start()
+        logger.info("TypedVoiceListener started (type commands in terminal)")
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        logger.info("TypedVoiceListener stopped")
+
+    def flush_audio(self) -> bytes:
+        with self._lock:
+            if self._pending_text is not None:
+                return _SILENCE_WAV
+            return b""
+
+    def get_typed_text(self) -> str | None:
+        with self._lock:
+            text = self._pending_text
+            self._pending_text = None
+            return text
+
+    def mute(self, seconds: float) -> None:
+        pass
+
+    def _input_loop(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                text = input()
+                if text.strip():
+                    with self._lock:
+                        self._pending_text = text.strip()
+                    logger.info("[typed] Command: %s", text.strip())
+            except EOFError:
+                break

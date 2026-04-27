@@ -1,11 +1,14 @@
 """Live dashboard: streams camera feed and agent state via WebSocket."""
 
 import asyncio
+import base64
 import json
 import logging
 import threading
 import time
 
+import cv2
+import numpy as np
 import zmq
 from aiohttp import web
 
@@ -21,15 +24,16 @@ class DashboardServer:
     """Subscribes to ZMQ camera feed and serves a live WebSocket dashboard."""
 
     def __init__(self, camera_host=ROBOT_IP, camera_port=CAMERA_PORT,
-                 dashboard_port=DASHBOARD_PORT):
+                 dashboard_port=DASHBOARD_PORT, memory=None):
         self._camera_host = camera_host
         self._camera_port = camera_port
         self._dashboard_port = dashboard_port
+        self._memory = memory
 
         self._lock = threading.Lock()
         self._frame_b64: str = ""
         self._objective: str = "Await instruction"
-        self._memory: str = ""
+        self._memory_text: str = ""
         self._motion: str = "stop"
         self._speech: str = ""
         self._frame_ts: float = 0.0
@@ -49,13 +53,12 @@ class DashboardServer:
 
     def update_state(self, motion: str, objective: str | None = None,
                      memory: str | None = None, speech: str | None = None) -> None:
-        """Push latest agent state to all connected dashboard clients."""
         with self._lock:
             self._motion = motion
             if objective is not None:
                 self._objective = objective
             if memory is not None:
-                self._memory = memory
+                self._memory_text = memory
             if speech is not None:
                 self._speech = speech
 
@@ -75,6 +78,12 @@ class DashboardServer:
                 data = json.loads(msg)
                 frame_b64 = data.get("images", {}).get("head_camera", "")
                 if frame_b64:
+                    img_bytes = base64.b64decode(frame_b64)
+                    frame = cv2.imdecode(np.frombuffer(img_bytes, np.uint8), cv2.IMREAD_COLOR)
+                    if frame is not None:
+                        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                        _, buf = cv2.imencode(".jpg", rgb, [cv2.IMWRITE_JPEG_QUALITY, 80])
+                        frame_b64 = base64.b64encode(buf).decode("utf-8")
                     with self._lock:
                         self._frame_b64 = frame_b64
                         self._frame_ts = time.time()
@@ -89,14 +98,29 @@ class DashboardServer:
 
     def _get_payload(self) -> str:
         with self._lock:
-            return json.dumps({
+            payload = {
                 "frame": self._frame_b64,
                 "objective": self._objective,
-                "memory": self._memory,
+                "memory": self._memory_text,
                 "motion": self._motion,
                 "speech": self._speech,
                 "ts": self._frame_ts,
-            })
+            }
+
+        if self._memory is not None:
+            subtasks = self._memory.get("subtasks")
+            active = self._memory.get("active_subtask")
+            conversation = self._memory.get("conversation")
+            payload["subtasks"] = [
+                {"description": st.description, "status": st.status,
+                 "completion_hint": st.completion_hint}
+                for st in subtasks
+            ] if subtasks else []
+            payload["active_subtask"] = active.description if active else None
+            payload["conversation"] = conversation[-10:] if conversation else []
+            payload["memory_md"] = self._memory.to_prompt_text()
+
+        return json.dumps(payload)
 
     async def _ws_handler(self, request):
         ws = web.WebSocketResponse()
@@ -166,16 +190,25 @@ header h1{font-size:16px;font-weight:600}
 .cam-panel{flex:2;position:relative;min-width:0;display:flex;align-items:center;justify-content:center;background:#181818;border-radius:8px}
 .cam-panel img{max-width:100%;max-height:100%;object-fit:contain;border-radius:8px}
 .cam-panel .placeholder{color:#555;font-size:14px;position:absolute}
-.info{flex:1;display:flex;flex-direction:column;gap:12px;min-width:260px;max-width:380px}
+.info{flex:1;display:flex;flex-direction:column;gap:12px;min-width:260px;max-width:420px;overflow-y:auto}
 .card{background:#1a1a1a;border:1px solid #333;border-radius:8px;padding:14px}
 .card h3{font-size:11px;text-transform:uppercase;letter-spacing:1px;color:#888;margin-bottom:8px}
-.card p{font-size:13px;line-height:1.5;word-wrap:break-word;white-space:pre-wrap}
+.card p,.card pre{font-size:13px;line-height:1.5;word-wrap:break-word;white-space:pre-wrap}
 .badge{display:inline-block;padding:4px 12px;border-radius:4px;font-size:14px;font-weight:600;text-transform:uppercase}
 .m-stop{background:#333;color:#888}
 .m-walk{background:#1a3a1a;color:#4f4}
 .m-rotate_left{background:#1a1a3a;color:#88f}
 .m-rotate_right{background:#3a1a3a;color:#f8f}
-.mem{flex:1;overflow-y:auto}
+.subtask{padding:4px 0;font-size:12px;border-bottom:1px solid #222}
+.subtask.active{color:#4f4;font-weight:bold}
+.subtask.done{color:#888;text-decoration:line-through}
+.subtask.failed{color:#f44;text-decoration:line-through}
+.subtask.preempted{color:#fa0}
+.conv-turn{padding:3px 0;font-size:12px}
+.conv-turn .role{font-weight:bold;color:#888}
+.conv-turn .role.user{color:#4af}
+.conv-turn .role.model{color:#af4}
+.mem-md{max-height:200px;overflow-y:auto}
 </style>
 </head>
 <body>
@@ -198,19 +231,35 @@ header h1{font-size:16px;font-weight:600}
       <p id="obj">Await instruction</p>
     </div>
     <div class="card">
+      <h3>Active Subtask</h3>
+      <p id="active-subtask">&mdash;</p>
+    </div>
+    <div class="card">
+      <h3>Subtask Pool</h3>
+      <div id="subtasks"></div>
+    </div>
+    <div class="card">
       <h3>Last Speech</h3>
       <p id="speech">&mdash;</p>
     </div>
-    <div class="card mem">
-      <h3>Memory</h3>
-      <p id="mem">&mdash;</p>
+    <div class="card">
+      <h3>Conversation (last 10)</h3>
+      <div id="conversation"></div>
+    </div>
+    <div class="card mem-md">
+      <h3>Memory (prompt)</h3>
+      <pre id="mem-md">&mdash;</pre>
     </div>
   </div>
 </div>
 <script>
 const cam=document.getElementById('cam'),ph=document.getElementById('ph');
 const mot=document.getElementById('motion'),obj=document.getElementById('obj');
-const spk=document.getElementById('speech'),mem=document.getElementById('mem');
+const spk=document.getElementById('speech');
+const activeSt=document.getElementById('active-subtask');
+const subtasksEl=document.getElementById('subtasks');
+const convEl=document.getElementById('conversation');
+const memMd=document.getElementById('mem-md');
 const dot=document.getElementById('dot');
 let ws;
 function connect(){
@@ -224,7 +273,18 @@ function connect(){
     mot.textContent=d.motion;mot.className='badge m-'+d.motion;
     obj.textContent=d.objective||'\\u2014';
     spk.textContent=d.speech||'\\u2014';
-    mem.textContent=d.memory||'\\u2014';
+    activeSt.textContent=d.active_subtask||'\\u2014';
+    if(d.subtasks&&d.subtasks.length){
+      subtasksEl.innerHTML=d.subtasks.map(s=>
+        '<div class="subtask '+s.status+'">['+ s.status+'] '+s.description+'</div>'
+      ).join('');
+    }else{subtasksEl.innerHTML='<span style="color:#555">none</span>'}
+    if(d.conversation&&d.conversation.length){
+      convEl.innerHTML=d.conversation.map(t=>
+        '<div class="conv-turn"><span class="role '+t.role+'">'+t.role+':</span> '+t.text+'</div>'
+      ).join('');
+    }else{convEl.innerHTML='<span style="color:#555">none</span>'}
+    if(d.memory_md){memMd.textContent=d.memory_md}
   };
 }
 connect();

@@ -1,8 +1,7 @@
 """Prompt assembly for the high-level planner.
 
 The high-level planner decomposes objectives into subtasks or speaks to the user.
-It receives memory state + audio (for voice commands) but no camera frame —
-visual perception is the low-level agent's job.
+It receives memory state, camera frame, and audio (for voice commands).
 """
 
 import cv2
@@ -12,11 +11,12 @@ from google.genai import types
 
 SYSTEM_PROMPT = """\
 You are the high-level planner for an autonomous Unitree G1 humanoid robot. \
-You have a microphone and a speaker. A low-level agent handles physical movement \
-using a head-mounted camera.
+You have a head-mounted camera, a microphone, and a speaker. A low-level agent \
+handles physical movement.
 
 Each cycle you receive:
   - Your MEMORY (objective, context, subtask history, action history, spatial map, position).
+  - A camera image (what you see right now).
   - Audio from your microphone (what you hear right now, if anything).
 
 You must respond with exactly one call to the `plan` tool. You may include \
@@ -46,8 +46,8 @@ acknowledge and issue a subtask in the same response.
 report the problem or issuing a different subtask.
   4. Keep subtasks small and concrete. The low-level agent can walk, rotate, and stop. \
 It cannot speak — only you can.
-  5. If objective is "Await instruction" and no voice input, choose speech: \
-"Waiting for instructions" or stay quiet with a no-op subtask like "stand still".
+  5. If objective is "Await instruction" and no voice input, do NOT speak. \
+Just issue a subtask like "stand still" or return nothing. Stay silent.
 
 INTERRUPTS:
   6. When a subtask shows status "preempted" in the subtask list, the user spoke \
@@ -128,9 +128,12 @@ def image_part(frame: np.ndarray) -> types.Part:
 def build_prompt(
     memory_text: str,
     audio_bytes: bytes,
+    frame: np.ndarray,
 ) -> list[types.Part]:
-    """Assemble prompt parts for the high-level planner (no camera frame)."""
-    return [
+    """Assemble prompt parts for the high-level planner."""
+    parts = [
         types.Part.from_text(text=memory_text),
         audio_part(audio_bytes),
     ]
+    parts.append(image_part(frame))
+    return parts

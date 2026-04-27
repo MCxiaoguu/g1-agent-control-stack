@@ -13,6 +13,7 @@ import logging
 import os
 import signal
 import sys
+import time
 
 from agent.high_level.memory import Memory, MemoryIO
 from agent.high_level.planner import HighLevelPlanner
@@ -22,7 +23,7 @@ from agent.low_level.executor import ActionExecutor
 from agent.low_level.low_level_agent import LowLevelAgent
 from agent.low_level.monitor import Monitor
 from agent.harness.loop import AgentLoop
-from agent.harness.voice import RemoteVoiceListener, VoiceListener
+from agent.harness.voice import RemoteVoiceListener, TypedVoiceListener, VoiceListener
 from agent.logger import DashboardServer
 
 logger = logging.getLogger(__name__)
@@ -37,6 +38,8 @@ def main() -> None:
     parser.add_argument("--dryrun", action="store_true")
     parser.add_argument("--controller", type=str, default="sdk", choices=["sdk", "groot"])
     parser.add_argument("--mic-server", type=str, default=None)
+    parser.add_argument("--type-as-voice", action="store_true",
+                        help="Type commands in terminal instead of using a microphone")
     args = parser.parse_args()
 
     logging.basicConfig(
@@ -72,7 +75,12 @@ def main() -> None:
         os._exit(1)
     logger.info("Robot connected (controller=%s%s)", args.controller, ", dryrun" if args.dryrun else "")
 
-    listener = RemoteVoiceListener(server_url=args.mic_server) if args.mic_server else VoiceListener()
+    if args.type_as_voice:
+        listener = TypedVoiceListener()
+    elif args.mic_server:
+        listener = RemoteVoiceListener(server_url=args.mic_server)
+    else:
+        listener = VoiceListener()
     listener.start()
     logger.info("Voice listener started")
 
@@ -84,10 +92,6 @@ def main() -> None:
     low_level.initialize()
     logger.info("Low-level agent initialized")
 
-    dashboard = DashboardServer()
-    dashboard.start()
-    logger.info("Dashboard started at http://0.0.0.0:8080")
-
     ros_bridge = RosBridge()
     ros_bridge.start()
     logger.info("ROS bridge started")
@@ -96,6 +100,10 @@ def main() -> None:
     executor = ActionExecutor(robot, monitor)
     memory_io = MemoryIO(root="artifacts/memory")
     memory = Memory(io=memory_io)
+
+    dashboard = DashboardServer(memory=memory)
+    dashboard.start()
+    logger.info("Dashboard started at http://0.0.0.0:8080")
 
     loop = AgentLoop(
         planner=planner,
@@ -110,23 +118,33 @@ def main() -> None:
     )
 
     if shutdown_requested:
-        logger.info("Shutdown requested during setup")
         robot.disconnect()
         return
 
-    input("\nAll systems ready. Unhook robot from harness, then press ENTER to start agent...")
-    logger.info("Agent starting")
-
     try:
-        loop.run()
-    except KeyboardInterrupt:
-        pass
+        input("\nAll systems ready. Unhook robot from harness, then press ENTER to start agent...")
+    except (KeyboardInterrupt, EOFError):
+        robot.disconnect()
+        return
+
+    logger.info("Agent starting")
+    shutdown_requested = False
+    loop.run()
+
+    while not shutdown_requested:
+        time.sleep(0.1)
 
     logger.info("Stopping agent...")
     loop.stop()
+    listener.stop()
+    logger.info("Agent stopped — robot is standing")
 
-    input("\nSecure robot in harness, then press ENTER to disconnect "
-          "(WARNING: robot will collapse)...")
+    try:
+        input("\nSecure robot in harness, then press ENTER to disconnect "
+              "(WARNING: robot will collapse)...")
+    except (KeyboardInterrupt, EOFError):
+        pass
+
     robot.disconnect()
     logger.info("Shutdown complete")
 

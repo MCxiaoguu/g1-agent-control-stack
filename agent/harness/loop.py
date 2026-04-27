@@ -65,19 +65,13 @@ class AgentLoop:
 
     def run(self) -> None:
         logger.info("AgentLoop starting (high-level + low-level threads)")
-        low_thread = threading.Thread(target=self._low_level_loop, daemon=True, name="low-level")
-        low_thread.start()
-        high_thread = threading.Thread(target=self._high_level_loop, daemon=True, name="high-level")
-        high_thread.start()
-        while not self._shutdown:
-            time.sleep(0.2)
+        threading.Thread(target=self._low_level_loop, daemon=True, name="low-level").start()
+        threading.Thread(target=self._high_level_loop, daemon=True, name="high-level").start()
 
     def stop(self) -> None:
         self._shutdown = True
         self._replan_now.set()
         self._executor.stop()
-        self._listener.stop()
-        self._ros_bridge.stop()
         self._planner_pool.shutdown(wait=False)
 
     # --- high-level thread ---
@@ -91,21 +85,26 @@ class AgentLoop:
                 time.sleep(1.0)
 
     def _high_level_tick(self) -> None:
+        if self._shutdown:
+            return
         self._replan_now.clear()
 
         self._refresh_slam()
+        self._consume_typed_input()
         audio_bytes = self._listener.flush_audio()
-        future = self._submit_planner_call(audio_bytes)
+        frame = self._robot.get_camera_frame()
+        future = self._submit_planner_call(audio_bytes, frame)
 
         while not future.done() and not self._shutdown:
             time.sleep(self._voice_poll_interval)
+            self._consume_typed_input()
             new_audio = self._listener.flush_audio()
             if new_audio is not None and len(new_audio) > 44:
                 logger.info("Voice detected during planner call, discarding stale result")
                 self._invalidate_generation()
                 self._preempt_active_subtask()
                 self._refresh_slam()
-                future = self._submit_planner_call(new_audio)
+                future = self._submit_planner_call(new_audio, self._robot.get_camera_frame())
 
         if self._shutdown:
             return
@@ -118,12 +117,13 @@ class AgentLoop:
 
         deadline = time.monotonic() + self._replan_interval
         while time.monotonic() < deadline and not self._replan_now.is_set() and not self._shutdown:
+            self._consume_typed_input()
             new_audio = self._listener.flush_audio()
             if new_audio is not None and len(new_audio) > 44:
                 logger.info("Voice detected, triggering immediate replan")
                 self._preempt_active_subtask()
                 self._refresh_slam()
-                future = self._submit_planner_call(new_audio)
+                future = self._submit_planner_call(new_audio, self._robot.get_camera_frame())
                 while not future.done() and not self._shutdown:
                     time.sleep(self._voice_poll_interval)
                     newer_audio = self._listener.flush_audio()
@@ -132,7 +132,7 @@ class AgentLoop:
                         self._invalidate_generation()
                         self._preempt_active_subtask()
                         self._refresh_slam()
-                        future = self._submit_planner_call(newer_audio)
+                        future = self._submit_planner_call(newer_audio, self._robot.get_camera_frame())
                 if not self._shutdown:
                     result, gen = future.result()
                     if self._is_current_generation(gen):
@@ -140,9 +140,13 @@ class AgentLoop:
                 break
             time.sleep(self._voice_poll_interval)
 
-    def _submit_planner_call(self, audio_bytes: bytes) -> Future:
+    def _submit_planner_call(self, audio_bytes: bytes, frame=None) -> Future:
         memory_text = self._memory.to_prompt_text()
         conversation = self._memory.get("conversation")
+        has_audio = audio_bytes is not None and len(audio_bytes) > 44
+        has_frame = frame is not None
+        logger.info("[PLANNER] called  audio=%s  frame=%s  conv=%d",
+                    has_audio, has_frame, len(conversation))
         with self._gen_lock:
             self._generation += 1
             gen = self._generation
@@ -151,7 +155,12 @@ class AgentLoop:
                 memory_text=memory_text,
                 audio_bytes=audio_bytes,
                 conversation=conversation,
+                frame=frame,
             )
+            logger.info("[PLANNER] result  subtask=%s  speech=%s  user_said=%s",
+                        result.subtask.description if result.subtask else None,
+                        repr(result.speech[:60]) if result.speech else None,
+                        repr(result.user_said[:60]) if result.user_said else None)
             return result, gen
         return self._planner_pool.submit(call)
 
@@ -190,6 +199,14 @@ class AgentLoop:
             speech=result.speech if has_speech else None,
         )
 
+    def _consume_typed_input(self) -> None:
+        if hasattr(self._listener, "get_typed_text"):
+            text = self._listener.get_typed_text()
+            if text:
+                logger.info("Typed command: %s", text)
+                self._memory.update("conversation", {"role": "user", "text": text})
+                self._preempt_active_subtask()
+
     def _preempt_active_subtask(self) -> None:
         active = self._memory.get("active_subtask")
         if active:
@@ -207,6 +224,8 @@ class AgentLoop:
                 time.sleep(1.0)
 
     def _low_level_tick(self) -> None:
+        if self._shutdown:
+            return
         subtask = self._memory.get("active_subtask")
         if subtask is None:
             time.sleep(self._voice_poll_interval)

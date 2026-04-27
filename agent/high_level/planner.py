@@ -41,8 +41,9 @@ class HighLevelPlanner:
         memory_text: str,
         audio_bytes: bytes,
         conversation: list[dict],
+        frame: np.ndarray | None = None,
     ) -> PlanResult:
-        """Decide next subtask or speech given memory + audio + conversation history.
+        """Decide next subtask or speech given memory + audio + frame + conversation history.
 
         conversation: list of {"role": "user"|"model", "text": str} from Memory.
         These are passed as real Content objects before the current memory+audio
@@ -56,7 +57,7 @@ class HighLevelPlanner:
             for turn in conversation
         ]
 
-        current_parts = build_prompt(memory_text=memory_text, audio_bytes=audio_bytes)
+        current_parts = build_prompt(memory_text=memory_text, audio_bytes=audio_bytes, frame=frame)
         current = types.Content(role="user", parts=current_parts)
 
         contents = history + [current]
