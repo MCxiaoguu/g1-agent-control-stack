@@ -113,7 +113,6 @@ def build_tools() -> list:
                     },
                 ),
             ),
-        ),
             types.FunctionDeclaration(
                 name="get_objects",
                 description=(

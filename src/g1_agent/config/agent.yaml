@@ -3,3 +3,5 @@ agent_node:
     model: "gemini-robotics-er-1.6-preview"
     replan_interval: 2.0
     log_level: "INFO"
+    bridge_host: "127.0.0.1"
+    bridge_port: 9876

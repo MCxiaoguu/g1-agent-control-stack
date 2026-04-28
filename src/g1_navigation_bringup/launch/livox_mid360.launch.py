@@ -34,15 +34,4 @@ def generate_launch_description():
             output="screen",
             parameters=livox_ros2_params,
         ),
-        Node(
-            package="g1_pointcloud_tools",
-            executable="transform_cloud_latest",
-            name="livox_to_odom_cloud",
-            output="screen",
-            parameters=[{
-                "input_topic": "/livox/lidar",
-                "output_topic": "/livox/lidar_odom",
-                "target_frame": "odom",
-            }],
-        ),
     ])

@@ -1,14 +1,15 @@
+"""Agent ROS 2 node — talks to holosama_bridge over TCP for camera/TTS/hardware."""
+
+import json
 import logging
 import os
+import socket
 import sys
 import time
 
 import numpy as np
 import rclpy
 from rclpy.node import Node
-from openai import OpenAI
-from unitree_sdk2py.core.channel import ChannelFactoryInitialize as DDSChannelFactoryInitialize
-from unitree_sdk2py.g1.audio.g1_audio_client import AudioClient
 
 from g1_agent_msgs.srv import Describe, ExecuteMotion
 
@@ -23,10 +24,46 @@ from g1_agent.logger import DashboardServer
 
 logger = logging.getLogger(__name__)
 
-DDS_INTERFACE = "enP8p1s0"
 ROBOT_IP = "192.168.123.164"
 CAMERA_PORT = 5555
-CAMERA_STREAM_NAME = "head_camera"
+
+
+class BridgeClient:
+
+    def __init__(self, host: str, port: int):
+        self._host = host
+        self._port = port
+        self._sock: socket.socket | None = None
+
+    def connect(self):
+        self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self._sock.connect((self._host, self._port))
+
+    def call(self, req: dict) -> dict:
+        if self._sock is None:
+            self.connect()
+        try:
+            self._sock.sendall(json.dumps(req).encode() + b"\n")
+            return self._recv_line()
+        except (ConnectionResetError, BrokenPipeError, OSError):
+            self.connect()
+            self._sock.sendall(json.dumps(req).encode() + b"\n")
+            return self._recv_line()
+
+    def _recv_line(self) -> dict:
+        buf = b""
+        while b"\n" not in buf:
+            data = self._sock.recv(65536)
+            if not data:
+                raise ConnectionError("bridge closed")
+            buf += data
+        line, _ = buf.split(b"\n", 1)
+        return json.loads(line)
+
+    def close(self):
+        if self._sock:
+            self._sock.close()
+            self._sock = None
 
 
 class AgentNode(Node):
@@ -37,33 +74,35 @@ class AgentNode(Node):
         self.declare_parameter('model', 'gemini-robotics-er-1.6-preview')
         self.declare_parameter('replan_interval', 2.0)
         self.declare_parameter('log_level', 'INFO')
+        self.declare_parameter('bridge_host', '127.0.0.1')
+        self.declare_parameter('bridge_port', 9876)
 
         model = self.get_parameter('model').get_parameter_value().string_value
         replan_interval = self.get_parameter('replan_interval').get_parameter_value().double_value
         log_level = self.get_parameter('log_level').get_parameter_value().string_value
+        bridge_host = self.get_parameter('bridge_host').get_parameter_value().string_value
+        bridge_port = self.get_parameter('bridge_port').get_parameter_value().integer_value
 
         logging.basicConfig(
             level=getattr(logging, log_level),
             format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
             force=True,
         )
-        for name in ["httpx", "openai", "google", "urllib3", "cyclonedds",
-                      "lerobot", "unitree_sdk2py", "httpcore"]:
+        for name in ["httpx", "openai", "google", "urllib3", "httpcore"]:
             logging.getLogger(name).setLevel(logging.WARNING)
 
-        openai_key = os.environ.get("OPENAI_API_KEY")
         gemini_key = os.environ.get("GEMINI_API_KEY")
-        if not openai_key:
-            self.get_logger().fatal("OPENAI_API_KEY environment variable not set")
-            sys.exit(1)
         if not gemini_key:
             self.get_logger().fatal("GEMINI_API_KEY environment variable not set")
             sys.exit(1)
 
-        DDSChannelFactoryInitialize(0, DDS_INTERFACE)
-
-        self._init_tts(openai_key)
-        self._init_camera()
+        self._bridge = BridgeClient(bridge_host, bridge_port)
+        try:
+            self._bridge.connect()
+            resp = self._bridge.call({"cmd": "ping"})
+            self.get_logger().info("Bridge connected at %s:%d", bridge_host, bridge_port)
+        except ConnectionRefusedError:
+            self.get_logger().error("Bridge not running at %s:%d — start holosama_bridge.py first", bridge_host, bridge_port)
 
         self._backend_clients: dict[str, rclpy.client.Client] = {}
         available_actions = self._discover_backends()
@@ -76,7 +115,6 @@ class AgentNode(Node):
         low_level.initialize(available_actions=available_actions)
         self.get_logger().info("Low-level agent initialized")
 
-        # TODO: support --type-as-voice and --mic-server via ROS params
         listener = TypedVoiceListener()
         listener.start()
         self.get_logger().info("Voice listener started")
@@ -185,90 +223,31 @@ class AgentNode(Node):
                 logger.warning("No response from backend %s", name)
         return (False, "No available backend")
 
-    def _init_tts(self, openai_key: str) -> None:
-        self._openai_client = OpenAI(api_key=openai_key)
-        self._audio_client = AudioClient()
-        self._audio_client.SetTimeout(10.0)
-        self._audio_client.Init()
-        self._audio_client.SetVolume(100)
-        self.get_logger().info("TTS initialized (OpenAI + AudioClient)")
-
-    def _init_camera(self) -> None:
-        from lerobot.cameras.zmq.configuration_zmq import ZMQCameraConfig
-        from lerobot.cameras.zmq.camera_zmq import ZMQCamera
-        logging.getLogger("lerobot.cameras.zmq.camera_zmq").setLevel(logging.ERROR)
-        cam_cfg = ZMQCameraConfig(
-            server_address=ROBOT_IP,
-            port=CAMERA_PORT,
-            camera_name=CAMERA_STREAM_NAME,
-            width=640, height=480, fps=30,
-        )
-        self._camera = ZMQCamera(cam_cfg)
-        self._camera.connect()
-        self.get_logger().info("ZMQ camera connected")
-
     def get_camera_frame(self, timeout: float = 5.0) -> np.ndarray | None:
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            frame = self._camera.async_read()
-            if frame is not None and isinstance(frame, np.ndarray):
-                return frame
-            time.sleep(0.1)
-        self.get_logger().warn("Camera frame timeout after %.1fs", timeout)
+        try:
+            resp = self._bridge.call({"cmd": "get_frame"})
+            if resp.get("ok") and resp.get("frame"):
+                raw = np.frombuffer(
+                    __import__("base64").b64decode(resp["frame"]),
+                    dtype=np.dtype(resp["dtype"]),
+                )
+                return raw.reshape(resp["shape"])
+        except Exception:
+            self.get_logger().warn("Bridge get_frame failed", exc_info=True)
         return None
 
     def speak(self, text: str) -> float:
-        if self._openai_client is None or self._audio_client is None:
-            self.get_logger().warn("TTS not available, cannot speak: %s", text)
+        try:
+            resp = self._bridge.call({"cmd": "speak", "text": text})
+            return resp.get("duration", 0.0)
+        except Exception:
+            self.get_logger().warn("Bridge speak failed", exc_info=True)
             return 0.0
-
-        stream_id = str(int(time.time() * 1000))
-        total_16k_bytes = 0
-        buf = b""
-        CHUNK_24K = 48000
-
-        with self._openai_client.audio.speech.with_streaming_response.create(
-            model="tts-1",
-            voice="nova",
-            input=text,
-            response_format="pcm",
-        ) as response:
-            for data in response.iter_bytes():
-                buf += data
-                while len(buf) >= CHUNK_24K:
-                    pcm_16k = self._resample_24k_to_16k(buf[:CHUNK_24K])
-                    buf = buf[CHUNK_24K:]
-                    ret, _ = self._audio_client.PlayStream("agent_tts", stream_id, pcm_16k)
-                    if ret != 0:
-                        self.get_logger().warn("PlayStream failed: code=%d", ret)
-                    total_16k_bytes += len(pcm_16k)
-                    time.sleep(len(pcm_16k) / (16000 * 2))
-
-        if len(buf) >= 2:
-            pcm_16k = self._resample_24k_to_16k(buf)
-            self._audio_client.PlayStream("agent_tts", stream_id, pcm_16k)
-            total_16k_bytes += len(pcm_16k)
-            time.sleep(len(pcm_16k) / (16000 * 2))
-
-        audio_duration = total_16k_bytes / (16000 * 2)
-        self.get_logger().info("TTS: %s (%.1fs)", text, audio_duration)
-        return audio_duration
-
-    @staticmethod
-    def _resample_24k_to_16k(pcm_24k: bytes) -> bytes:
-        samples = np.frombuffer(pcm_24k, dtype=np.int16).astype(np.float32)
-        n_out = int(len(samples) * 16000 / 24000)
-        if n_out == 0:
-            return b""
-        indices = np.linspace(0, len(samples) - 1, n_out)
-        resampled = np.interp(indices, np.arange(len(samples)), samples)
-        return resampled.astype(np.int16).tobytes()
 
     def destroy_node(self):
         self.get_logger().info("Stopping agent...")
         self._loop.stop()
-        if hasattr(self, '_camera') and self._camera is not None:
-            self._camera.disconnect()
+        self._bridge.close()
         super().destroy_node()
 
 
