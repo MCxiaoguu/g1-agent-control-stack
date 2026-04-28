@@ -4,6 +4,8 @@
 Connects to the robot via lerobot UnitreeG1 (ZMQ client — requires
 run_g1_server.py --dex3 to be running separately).
 
+Uses DDS directly only for AudioClient (TTS playback on robot speaker).
+
 Listens on a TCP socket for JSON commands from the ROS nodes
 (which run under Python 3.10).
 
@@ -29,6 +31,8 @@ import numpy as np
 from openai import OpenAI
 from lerobot.robots.unitree_g1.config_unitree_g1 import UnitreeG1Config
 from lerobot.robots.unitree_g1.unitree_g1 import UnitreeG1
+from unitree_sdk2py.core.channel import ChannelFactoryInitialize
+from unitree_sdk2py.g1.audio.g1_audio_client import AudioClient
 
 logging.basicConfig(
     level=logging.INFO,
@@ -52,6 +56,7 @@ class RobotBridge:
     def __init__(self, robot_ip: str):
         self._robot_ip = robot_ip
         self._robot: UnitreeG1 | None = None
+        self._audio_client: AudioClient | None = None
         self._openai_client: OpenAI | None = None
         self._connected = False
 
@@ -66,6 +71,13 @@ class RobotBridge:
         self._robot = UnitreeG1(cfg)
         self._robot.connect()
         logger.info("Robot connected (HolosomaLocomotionController)")
+
+        ChannelFactoryInitialize(0)
+        self._audio_client = AudioClient()
+        self._audio_client.SetTimeout(10.0)
+        self._audio_client.Init()
+        self._audio_client.SetVolume(100)
+        logger.info("AudioClient initialized (DDS)")
 
         openai_key = os.environ.get("OPENAI_API_KEY")
         if openai_key:
@@ -125,11 +137,47 @@ class RobotBridge:
             return False, str(e)
 
     def speak(self, text: str) -> float:
-        if not self._openai_client:
+        if not self._openai_client or not self._audio_client:
             return 0.0
-        # TODO: integrate AudioClient for on-robot playback (requires DDS)
-        logger.info("TTS requested: %s (playback not yet implemented)", text)
-        return 0.0
+
+        stream_id = str(int(time.time() * 1000))
+        total_16k_bytes = 0
+        buf = b""
+        CHUNK_24K = 48000
+
+        with self._openai_client.audio.speech.with_streaming_response.create(
+            model="tts-1", voice="nova", input=text, response_format="pcm",
+        ) as response:
+            for data in response.iter_bytes():
+                buf += data
+                while len(buf) >= CHUNK_24K:
+                    pcm_16k = _resample_24k_to_16k(buf[:CHUNK_24K])
+                    buf = buf[CHUNK_24K:]
+                    ret, _ = self._audio_client.PlayStream("agent_tts", stream_id, pcm_16k)
+                    if ret != 0:
+                        logger.warning("PlayStream failed: code=%d", ret)
+                    total_16k_bytes += len(pcm_16k)
+                    time.sleep(len(pcm_16k) / (16000 * 2))
+
+        if len(buf) >= 2:
+            pcm_16k = _resample_24k_to_16k(buf)
+            self._audio_client.PlayStream("agent_tts", stream_id, pcm_16k)
+            total_16k_bytes += len(pcm_16k)
+            time.sleep(len(pcm_16k) / (16000 * 2))
+
+        duration = total_16k_bytes / (16000 * 2)
+        logger.info("TTS: %s (%.1fs)", text, duration)
+        return duration
+
+
+def _resample_24k_to_16k(pcm_24k: bytes) -> bytes:
+    samples = np.frombuffer(pcm_24k, dtype=np.int16).astype(np.float32)
+    n_out = int(len(samples) * 16000 / 24000)
+    if n_out == 0:
+        return b""
+    indices = np.linspace(0, len(samples) - 1, n_out)
+    resampled = np.interp(indices, np.arange(len(samples)), samples)
+    return resampled.astype(np.int16).tobytes()
 
 
 def handle_client(conn: socket.socket, bridge: RobotBridge):

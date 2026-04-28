@@ -13,6 +13,7 @@ import numpy as np
 import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import Image
+from std_msgs.msg import String
 
 from g1_agent_msgs.srv import Describe, ExecuteMotion
 
@@ -22,12 +23,46 @@ from g1_agent.low_level.executor import ActionExecutor
 from g1_agent.low_level.low_level_agent import LowLevelAgent
 from g1_agent.low_level.monitor import Monitor
 from g1_agent.harness.loop import AgentLoop
-from g1_agent.harness.voice import RemoteVoiceListener, TypedVoiceListener, VoiceListener
+from g1_agent.harness.voice import _encode_wav_from_pcm16
 from g1_agent.logger import DashboardServer
 
 logger = logging.getLogger(__name__)
 
 ROBOT_IP = "192.168.123.164"
+_SILENCE_WAV = _encode_wav_from_pcm16(b"\x00" * 160, 16000)
+
+
+class RosTopicVoiceListener:
+    """Drop-in replacement for TypedVoiceListener that receives text via ROS topic."""
+
+    def __init__(self):
+        self._pending_text: str | None = None
+        self._lock = threading.Lock()
+
+    def inject_text(self, text: str):
+        with self._lock:
+            self._pending_text = text
+
+    def start(self):
+        pass
+
+    def stop(self):
+        pass
+
+    def flush_audio(self) -> bytes:
+        with self._lock:
+            if self._pending_text is not None:
+                return _SILENCE_WAV
+            return b""
+
+    def get_typed_text(self) -> str | None:
+        with self._lock:
+            text = self._pending_text
+            self._pending_text = None
+            return text
+
+    def mute(self, seconds: float):
+        pass
 CAMERA_PORT = 5555
 
 
@@ -127,9 +162,9 @@ class AgentNode(Node):
         low_level.initialize(available_actions=available_actions)
         self.get_logger().info("Low-level agent initialized")
 
-        listener = TypedVoiceListener()
-        listener.start()
-        self.get_logger().info("Voice listener started")
+        self._listener = RosTopicVoiceListener()
+        self.create_subscription(String, '~/user_input', self._user_input_callback, 10)
+        self.get_logger().info("Listening for user input on ~/user_input topic")
 
         monitor = Monitor()
         executor = ActionExecutor(
@@ -154,7 +189,7 @@ class AgentNode(Node):
             executor=executor,
             get_camera_frame_fn=self.get_camera_frame,
             speak_fn=self.speak,
-            listener=listener,
+            listener=self._listener,
             memory=memory,
             dashboard=dashboard,
             replan_interval=replan_interval,
@@ -162,6 +197,12 @@ class AgentNode(Node):
 
         self._loop.run()
         self.get_logger().info("Agent loop started")
+
+    def _user_input_callback(self, msg: String):
+        text = msg.data.strip()
+        if text:
+            self._listener.inject_text(text)
+            self.get_logger().info("User input: %s" % text)
 
     def _image_callback(self, msg: Image):
         if msg.encoding == 'rgb8':
