@@ -46,6 +46,7 @@ def generate_launch_description():
         executable="rgbd_odometry",
         name="rgbd_odometry",
         output="log",
+        arguments=['--ros-args', '--log-level', 'FATAL'],
         parameters=[
             os.path.join(g1_bringup_share, "config", "rtabmap_odom.yaml")
         ],
@@ -62,6 +63,7 @@ def generate_launch_description():
         executable="rtabmap",
         name="rtabmap",
         output="log",
+        arguments=['--ros-args', '--log-level', 'FATAL'],
         parameters=[
             os.path.join(g1_bringup_share, "config", "rtabmap.yaml")
         ],
@@ -80,6 +82,7 @@ def generate_launch_description():
         executable='octomap_server_node',
         name='octomap_server',
         output='log',
+        arguments=['--ros-args', '--log-level', 'FATAL'],
         parameters=[{
             'frame_id': 'map',
             'resolution': 0.05,

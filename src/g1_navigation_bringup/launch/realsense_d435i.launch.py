@@ -22,12 +22,15 @@ def generate_launch_description():
                 'pointcloud.enable': 'true',
                 'base_frame_id': 'd435_link',
                 'publish_tf': 'true',
+                'log_level': 'fatal',
             }.items()
         ),
-        Node( # TODO: hacky, need a proper fix for the frame name mismatch instead of just a no-op transform
+        Node(
             package='tf2_ros',
             executable='static_transform_publisher',
             name='d435_to_realsense_camera_tf',
-            arguments=['0', '0', '0', '0', '0', '0', 'd435_link', 'camera_d435_link']
+            output='log',
+            arguments=['0', '0', '0', '0', '0', '0', 'd435_link', 'camera_d435_link',
+                        '--ros-args', '--log-level', 'FATAL'],
         ),
     ])
