@@ -14,7 +14,7 @@ def generate_launch_description():
             "bash", "-lc",
             "ros2 topic echo --once /camera/camera/aligned_depth_to_color/image_raw >/dev/null"
         ],
-        output="screen",
+        output="log",
     )
 
     wait_for_livox = ExecuteProcess(
@@ -22,7 +22,7 @@ def generate_launch_description():
             "bash", "-lc",
             "ros2 topic echo --once /livox/lidar >/dev/null"
         ],
-        output="screen",
+        output="log",
     )
 
     wait_for_odom = ExecuteProcess(
@@ -30,7 +30,7 @@ def generate_launch_description():
             "bash", "-lc",
             "ros2 topic echo --once /rtabmap/odom >/dev/null"
         ],
-        output="screen",
+        output="log",
     )
 
     wait_for_cloud = ExecuteProcess(
@@ -38,14 +38,14 @@ def generate_launch_description():
             "bash", "-lc",
             "ros2 topic echo --once /cloud_obstacles >/dev/null"
         ],
-        output="screen",
+        output="log",
     )
 
     rgbd_odometry = Node(
         package="rtabmap_odom",
         executable="rgbd_odometry",
         name="rgbd_odometry",
-        output="screen",
+        output="log",
         parameters=[
             os.path.join(g1_bringup_share, "config", "rtabmap_odom.yaml")
         ],
@@ -61,7 +61,7 @@ def generate_launch_description():
         package="rtabmap_slam",
         executable="rtabmap",
         name="rtabmap",
-        output="screen",
+        output="log",
         parameters=[
             os.path.join(g1_bringup_share, "config", "rtabmap.yaml")
         ],
@@ -79,7 +79,7 @@ def generate_launch_description():
         package='octomap_server',
         executable='octomap_server_node',
         name='octomap_server',
-        output='screen',
+        output='log',
         parameters=[{
             'frame_id': 'map',
             'resolution': 0.05,

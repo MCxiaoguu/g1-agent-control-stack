@@ -31,7 +31,7 @@ def generate_launch_description():
             package="livox_ros_driver2",
             executable="livox_ros_driver2_node",
             name="livox_lidar_publisher",
-            output="screen",
+            output="log",
             parameters=livox_ros2_params,
         ),
     ])
