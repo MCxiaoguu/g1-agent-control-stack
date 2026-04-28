@@ -33,6 +33,14 @@ def generate_launch_description():
         output="screen",
     )
 
+    wait_for_cloud = ExecuteProcess(
+        cmd=[
+            "bash", "-lc",
+            "ros2 topic echo --once /cloud_obstacles >/dev/null"
+        ],
+        output="screen",
+    )
+
     rgbd_odometry = Node(
         package="rtabmap_odom",
         executable="rgbd_odometry",
@@ -67,6 +75,22 @@ def generate_launch_description():
         ],
     )
 
+    octomap_server = Node(
+        package='octomap_server',
+        executable='octomap_server_node',
+        name='octomap_server',
+        output='screen',
+        parameters=[{
+            'frame_id': 'map',
+            'resolution': 0.05,
+            'sensor_model.max_range': 8.0,
+            'latch': False,
+        }],
+        remappings=[
+            ('cloud_in', '/cloud_obstacles'),
+        ],
+    )
+
     return LaunchDescription([
         wait_for_camera,
 
@@ -94,6 +118,16 @@ def generate_launch_description():
                 target_action=wait_for_odom,
                 on_exit=[
                     rtabmap,
+                    wait_for_cloud
+                ],
+            )
+        ),
+
+        RegisterEventHandler(
+            OnProcessExit(
+                target_action=wait_for_cloud,
+                on_exit=[
+                    octomap_server,
                 ],
             )
         ),

@@ -1,6 +1,8 @@
 FROM ros:humble
 
 ENV DEBIAN_FRONTEND=noninteractive
+# ENV PATH="/root/miniconda3/bin:${PATH}"
+# ARG PATH="/root/miniconda3/bin:${PATH}"
 
 RUN apt update && apt install -y \
     git \
@@ -20,6 +22,8 @@ RUN apt update && apt install -y \
     ros-humble-joint-state-publisher \
     ros-humble-xacro \
     ros-humble-tf2-ros \
+    ros-humble-octomap-server \
+    ros-humble-octomap-msgs \
     usbutils \
     v4l-utils \
     && rm -rf /var/lib/apt/lists/*
@@ -33,9 +37,6 @@ RUN git clone https://github.com/Livox-SDK/Livox-SDK2.git /Livox-SDK2 && \
     make -j && \
     make install && \
     ldconfig
-
-    ENV PATH="/root/miniconda3/bin:${PATH}"
-    ARG PATH="/root/miniconda3/bin:${PATH}"
     
 # # miniconda setup
 # RUN mkdir -p ~/miniconda3 && \
