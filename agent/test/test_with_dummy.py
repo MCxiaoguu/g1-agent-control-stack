@@ -449,11 +449,12 @@ class LoggingPlanner:
         self._inner.initialize()
 
     def get_plan(self, memory_text: str, audio_bytes: bytes,
-                 conversation: list[dict]) -> PlanResult:
+                 conversation: list[dict],
+                 frame: np.ndarray | None = None) -> PlanResult:
         has_audio = bool(audio_bytes and len(audio_bytes) > 44)
-        logger.info("  %s[PLANNER]%s called  audio=%s  conv=%d",
-                    C.DIM, C.RESET, has_audio, len(conversation))
-        result = self._inner.get_plan(memory_text, audio_bytes, conversation)
+        logger.info("  %s[PLANNER]%s called  audio=%s  frame=%s  conv=%d",
+                    C.DIM, C.RESET, has_audio, frame is not None, len(conversation))
+        result = self._inner.get_plan(memory_text, audio_bytes, conversation, frame=frame)
         if result.speech:
             logger.info("  %s[PLANNER -> SPEECH]%s %s",
                         C.PLANNER, C.RESET, result.speech)
@@ -747,7 +748,6 @@ def main() -> None:
         ros_bridge=ros_bridge,
         dashboard=dashboard,
         replan_interval=args.replan_interval,
-        action_duration=0.15,
         voice_poll_interval=0.1,
     )
 
@@ -829,15 +829,15 @@ def main() -> None:
     threading.Thread(target=_timeout, daemon=True, name="timeout").start()
 
     # --- Run ---
+    loop.run()
     try:
-        loop.run()
+        stop_event.wait()
     except KeyboardInterrupt:
         pass
-    finally:
-        stop_event.set()
-        loop.stop()
-        elapsed = time.monotonic() - start
-        _print_summary(world, memory, elapsed)
+    stop_event.set()
+    loop.stop()
+    elapsed = time.monotonic() - start
+    _print_summary(world, memory, elapsed)
 
 
 if __name__ == "__main__":

@@ -24,7 +24,6 @@ from agent.interaction.robot_interface import RobotInterface
 from agent.interaction.ros_bridge import RosBridge
 from agent.low_level.executor import ActionExecutor
 from agent.low_level.low_level_agent import LowLevelAgent
-from agent.low_level.monitor import ActionStatus
 from agent.logger import DashboardServer
 
 logger = logging.getLogger(__name__)
@@ -43,7 +42,6 @@ class AgentLoop:
         ros_bridge: RosBridge,
         dashboard: DashboardServer,
         replan_interval: float = 5.0,
-        action_duration: float = 15.0,
         voice_poll_interval: float = 0.1,
     ):
         self._planner = planner
@@ -55,7 +53,6 @@ class AgentLoop:
         self._ros_bridge = ros_bridge
         self._dashboard = dashboard
         self._replan_interval = replan_interval
-        self._action_duration = action_duration
         self._voice_poll_interval = voice_poll_interval
         self._shutdown = False
         self._replan_now = threading.Event()
@@ -102,7 +99,7 @@ class AgentLoop:
             if new_audio is not None and len(new_audio) > 44:
                 logger.info("Voice detected during planner call, discarding stale result")
                 self._invalidate_generation()
-                self._preempt_active_subtask()
+                self._memory.preempt_active_subtask()
                 self._refresh_slam()
                 future = self._submit_planner_call(new_audio, self._robot.get_camera_frame())
 
@@ -121,7 +118,7 @@ class AgentLoop:
             new_audio = self._listener.flush_audio()
             if new_audio is not None and len(new_audio) > 44:
                 logger.info("Voice detected, triggering immediate replan")
-                self._preempt_active_subtask()
+                self._memory.preempt_active_subtask()
                 self._refresh_slam()
                 future = self._submit_planner_call(new_audio, self._robot.get_camera_frame())
                 while not future.done() and not self._shutdown:
@@ -130,7 +127,7 @@ class AgentLoop:
                     if newer_audio is not None and len(newer_audio) > 44:
                         logger.info("Another voice during planner call, restarting")
                         self._invalidate_generation()
-                        self._preempt_active_subtask()
+                        self._memory.preempt_active_subtask()
                         self._refresh_slam()
                         future = self._submit_planner_call(newer_audio, self._robot.get_camera_frame())
                 if not self._shutdown:
@@ -173,26 +170,16 @@ class AgentLoop:
             return gen == self._generation
 
     def _apply_plan_result(self, result: PlanResult) -> None:
-        if result.user_said:
-            self._memory.update("conversation", {"role": "user", "text": result.user_said})
-        if result.objective and result.objective.strip():
-            self._memory.update("objective", result.objective.strip())
+        self._memory.apply_plan_result(result)
 
         has_speech = result.speech and result.speech.strip()
         has_subtask = result.subtask is not None
 
         if has_speech:
-            self._memory.update("conversation", {"role": "model", "text": result.speech})
             if has_subtask:
-                threading.Thread(target=self._do_speak, args=(result.speech,), daemon=True, name="tts").start()
+                threading.Thread(target=self._robot.speak, args=(result.speech,), daemon=True, name="tts").start()
             else:
-                self._do_speak(result.speech)
-
-        if has_subtask:
-            self._preempt_active_subtask()
-            self._memory.update("plan", [result.subtask])
-            self._memory.update("subtask_start", None)
-            self._memory.update("status", "executing_subtask")
+                self._robot.speak(result.speech)
 
         self._push_dashboard(
             motion="stop",
@@ -204,13 +191,9 @@ class AgentLoop:
             text = self._listener.get_typed_text()
             if text:
                 logger.info("Typed command: %s", text)
-                self._memory.update("conversation", {"role": "user", "text": text})
-                self._preempt_active_subtask()
-
-    def _preempt_active_subtask(self) -> None:
-        active = self._memory.get("active_subtask")
-        if active:
-            self._memory.update("subtask_finish", "preempted")
+                self._memory.record_user_input(text)
+                self._invalidate_generation()
+                self._memory.preempt_active_subtask()
 
     # --- low-level thread ---
 
@@ -254,32 +237,12 @@ class AgentLoop:
             return
 
         motion = result["motion"]
-        outcome = self._do_action(motion)
-        self._memory.update("action", (motion, outcome))
-        self._push_dashboard(motion=motion, speech=None)
-
-        if outcome == "failed":
-            self._memory.update("subtask_finish", "failed")
-            self._memory.update("status", "idle")
-            self._replan_now.set()
+        self._executor.submit_motion(motion)
+        active = self._executor.get_active_motion()
+        self._memory.update("action", (active, "success"))
+        self._push_dashboard(motion=active, speech=None)
 
     # --- shared helpers ---
-
-    def _do_action(self, motion: str) -> str:
-        handle = self._executor.submit_motion(motion, duration=self._action_duration)
-        finished = handle.done.wait(timeout=self._replan_interval)
-
-        if not finished:
-            return "success"
-
-        if handle.status == ActionStatus.FAILED:
-            logger.warning("Low-level reports FAILED")
-            return "failed"
-
-        return "success"
-
-    def _do_speak(self, text: str) -> None:
-        self._robot.speak(text)
 
     def _refresh_slam(self) -> None:
         pose = self._ros_bridge.get_pose()

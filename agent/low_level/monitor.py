@@ -27,6 +27,9 @@ class Monitor:
     def set_active_motion(self, motion: str) -> None:
         self._active_motion = motion
 
+    def get_active_motion(self) -> str:
+        return self._active_motion
+
     def check(self) -> ActionStatus:
         """Return RUNNING, DONE, or FAILED based on current robot state."""
         state = self._ros_bridge.get_robot_state()

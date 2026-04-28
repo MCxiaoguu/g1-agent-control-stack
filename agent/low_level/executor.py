@@ -18,8 +18,8 @@ class Action(ABC):
     """
 
     @abstractmethod
-    def execute(self, robot: RobotInterface, cancel_event: threading.Event, duration: float) -> None:
-        """Run the controller until done or cancel_event is set."""
+    def execute(self, robot: RobotInterface, cancel_event: threading.Event) -> None:
+        """Run the controller until cancel_event is set."""
         ...
 
     @abstractmethod
@@ -32,9 +32,8 @@ class WalkAction(Action):  #TODO: change to Walkto (x,y) or others. Subject to c
     def __init__(self, speed: float = 0.3):
         self._speed = speed
 
-    def execute(self, robot, cancel_event, duration):
-        deadline = time.monotonic() + duration
-        while time.monotonic() < deadline and not cancel_event.is_set():
+    def execute(self, robot, cancel_event):
+        while not cancel_event.is_set():
             robot.send_locomotion_command(lx=0.0, ly=self._speed, rx=0.0, ry=0.0)
             time.sleep(0.05)
 
@@ -47,9 +46,8 @@ class RotateAction(Action):
     def __init__(self, direction: str, speed: float = 0.4):
         self._rx = speed if direction == "right" else -speed
 
-    def execute(self, robot, cancel_event, duration):
-        deadline = time.monotonic() + duration
-        while time.monotonic() < deadline and not cancel_event.is_set():
+    def execute(self, robot, cancel_event):
+        while not cancel_event.is_set():
             robot.send_locomotion_command(lx=0.0, ly=0.0, rx=self._rx, ry=0.0)
             time.sleep(0.05)
 
@@ -63,13 +61,11 @@ class SpeakAction(Action):
         self._text = text
         self._voice_listener = voice_listener
 
-    def execute(self, robot, cancel_event, duration):
-        if self._voice_listener is not None:
-            self._voice_listener.mute(duration)
+    def execute(self, robot, cancel_event):
         audio_duration = robot.speak(self._text)
         if self._voice_listener is not None and audio_duration > 0:
             self._voice_listener.mute(audio_duration + 1.0)
-        deadline = time.monotonic() + duration
+        deadline = time.monotonic() + max(audio_duration, 0.1)
         while time.monotonic() < deadline and not cancel_event.is_set():
             time.sleep(0.1)
 
@@ -78,9 +74,8 @@ class SpeakAction(Action):
 
 
 class StopAction(Action):
-    def execute(self, robot, cancel_event, duration):
-        deadline = time.monotonic() + duration
-        while time.monotonic() < deadline and not cancel_event.is_set():
+    def execute(self, robot, cancel_event):
+        while not cancel_event.is_set():
             robot.send_locomotion_command(0.0, 0.0, 0.0, 0.0)
             time.sleep(0.1)
 
@@ -90,13 +85,22 @@ class StopAction(Action):
 
 
 class GestureAction(Action):
+    DURATIONS = {
+        "wave_hand": 3.0, "shake_hand": 3.0, "release arm": 2.0,
+        "two-hand kiss": 3.0, "left kiss": 3.0, "right kiss": 3.0,
+        "hands up": 3.0, "clap": 3.0, "high five": 3.0,
+        "hug": 4.0, "heart": 3.0, "right heart": 3.0,
+        "reject": 2.0, "right hand up": 3.0,
+        "x-ray": 3.0, "face wave": 3.0, "high wave": 3.0,
+    }
+
     def __init__(self, name: str):
         self._name = name
+        self._duration = self.DURATIONS.get(name, 3.0)
 
-    def execute(self, robot, cancel_event, duration):
+    def execute(self, robot, cancel_event):
         robot.execute_gesture(self._name)
-        # Wait for gesture to settle, checking for cancellation
-        deadline = time.monotonic() + 3.0
+        deadline = time.monotonic() + self._duration
         while time.monotonic() < deadline and not cancel_event.is_set():
             time.sleep(0.05)
 
@@ -135,7 +139,11 @@ class ActionExecutor:
         self._robot = robot
         self._monitor = monitor
         self._current_cancel: threading.Event | None = None
+        self._current_handle: ActionHandle = ActionHandle()
         self._lock = threading.Lock()
+
+    def get_active_motion(self) -> str:
+        return self._monitor.get_active_motion()
 
     GESTURE_NAMES = {
         "wave_hand", "shake_hand", "release arm", "two-hand kiss",
@@ -144,8 +152,16 @@ class ActionExecutor:
         "x-ray", "face wave", "high wave",
     }
 
-    def submit_motion(self, motion: str, duration: float) -> ActionHandle:
-        """Translate a motion string and start execution. Returns a handle to wait on."""
+    def submit_motion(self, motion: str) -> ActionHandle:
+        """Translate a motion string and start execution. Returns a handle to wait on.
+
+        If the requested motion is already running, skip re-submission to avoid
+        cancelling and restarting the same action (which causes motion gaps).
+        """
+        if motion == self._monitor.get_active_motion(): #when action is the same as current active motion, we don't need to stop and restart it. Just return the current handle.
+            self._current_handle = ActionHandle() #create new handle for same motion so that we don't stop executing in between actions. 
+            return self._current_handle
+
         motion_map = {
             "walk": WalkAction,
             "rotate_left": lambda: RotateAction(direction="left"),
@@ -162,7 +178,8 @@ class ActionExecutor:
             action = StopAction()
 
         self._monitor.set_active_motion(motion)
-        return self._submit(action, duration)
+        self._current_handle = self._submit(action)
+        return self._current_handle
 
     def stop(self) -> None:
         """Cancel current action and send an immediate stop command."""
@@ -172,7 +189,7 @@ class ActionExecutor:
             self._current_cancel = None
         self._robot.send_locomotion_command(0.0, 0.0, 0.0, 0.0)
 
-    def _submit(self, action: Action, duration: float) -> ActionHandle:
+    def _submit(self, action: Action) -> ActionHandle:
         handle = ActionHandle()
 
         with self._lock:
@@ -184,7 +201,7 @@ class ActionExecutor:
 
         thread = threading.Thread( #using thread. 
             target=self._run_and_monitor,
-            args=(action, cancel_event, duration, handle),
+            args=(action, cancel_event, handle),
             daemon=True,
             name=f"action-{type(action).__name__}",
         )
@@ -195,7 +212,6 @@ class ActionExecutor:
         self,
         action: Action,
         cancel_event: threading.Event,
-        duration: float,
         handle: ActionHandle,
     ) -> None:
         monitor_thread = threading.Thread(
@@ -207,7 +223,7 @@ class ActionExecutor:
         monitor_thread.start()
 
         try:
-            action.execute(self._robot, cancel_event, duration) #better callback from action.execute()?
+            action.execute(self._robot, cancel_event)
         except Exception:
             logger.exception("Action %s failed during execute", type(action).__name__)
             cancel_event.set()

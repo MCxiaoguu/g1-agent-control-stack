@@ -184,6 +184,31 @@ class Memory:
 
             return "\n".join(sections)
 
+    def apply_plan_result(self, result) -> None:
+        """Apply high-level planner result to memory state."""
+        if result.user_said:
+            self.update("conversation", {"role": "user", "text": result.user_said})
+        if result.objective and result.objective.strip():
+            self.update("objective", result.objective.strip())
+        if result.speech and result.speech.strip():
+            self.update("conversation", {"role": "model", "text": result.speech})
+        if result.subtask is not None:
+            self.preempt_active_subtask()
+            self.update("plan", [result.subtask])
+            self.update("subtask_start", None)
+            self.update("status", "executing_subtask")
+
+    def preempt_active_subtask(self) -> bool:
+        """Mark active subtask as preempted. Returns True if one was active."""
+        active = self.get("active_subtask")
+        if active:
+            self.update("subtask_finish", "preempted")
+            return True
+        return False
+
+    def record_user_input(self, text: str) -> None:
+        self.update("conversation", {"role": "user", "text": text})
+
     def clear(self) -> None:
         with self._lock:
             self._objective = "Await instruction"
