@@ -40,12 +40,13 @@ def generate_launch_description():
         )
     )
 
-    # Nav2
-    nav2_launch = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(
-            os.path.join(g1_bringup_share, "launch", "nav2.launch.py")
-        )
-    )
+    # TODO: replace g1pilot with Nav2 later on. That will be more robust
+    # # Nav2
+    # nav2_launch = IncludeLaunchDescription(
+    #     PythonLaunchDescriptionSource(
+    #         os.path.join(g1_bringup_share, "launch", "nav2.launch.py")
+    #     )
+    # )
 
     return LaunchDescription([
         robot_state,
