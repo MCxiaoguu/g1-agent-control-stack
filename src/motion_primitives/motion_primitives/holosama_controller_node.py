@@ -65,7 +65,7 @@ class HolosamaControllerNode(Node):
         self._bridge = BridgeClient(host, port)
         try:
             self._bridge.connect()
-            self.get_logger().info('Connected to bridge at %s:%d', host, port)
+            self.get_logger().info(f'Connected to bridge at {host}:{port}')
         except ConnectionRefusedError:
             self.get_logger().error(f'Bridge not running at {host}:{port} — start holosama_bridge.py first')
 
@@ -82,7 +82,7 @@ class HolosamaControllerNode(Node):
             response.actions = resp.get("actions", [])
             response.action_descriptions = resp.get("action_descriptions", [])
         except Exception as e:
-            self.get_logger().error('Bridge describe failed: %s', e)
+            self.get_logger().error(f'Bridge describe failed: {e}')
             response.name = "holosama_controller"
             response.description = "bridge unavailable"
             response.actions = []
@@ -108,7 +108,7 @@ class HolosamaControllerNode(Node):
             response.success = resp.get("ok", False)
             response.message = resp.get("error", "")
         except Exception as e:
-            self.get_logger().error('Bridge execute failed: %s', e)
+            self.get_logger().error(f'Bridge execute failed: {e}')
             response.success = False
             response.message = str(e)
 
