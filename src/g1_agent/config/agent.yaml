@@ -1,0 +1,5 @@
+agent_node:
+  ros__parameters:
+    model: "gemini-robotics-er-1.6-preview"
+    replan_interval: 2.0
+    log_level: "INFO"

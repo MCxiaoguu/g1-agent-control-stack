@@ -1,0 +1,5 @@
+holosama_controller_node:
+  ros__parameters:
+    robot_ip: "192.168.123.164"
+    dds_interface: "enP8p1s0"
+    camera_port: 5555

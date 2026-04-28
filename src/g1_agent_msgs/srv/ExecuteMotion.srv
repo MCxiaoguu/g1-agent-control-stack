@@ -1,0 +1,5 @@
+string action
+string parameters_json
+---
+bool success
+string message

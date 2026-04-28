@@ -1,0 +1,5 @@
+<launch>
+  <node pkg="g1_agent" exec="agent_node" name="agent_node" output="screen">
+    <param from="$(find-pkg-share g1_agent)/config/agent.yaml"/>
+  </node>
+</launch>

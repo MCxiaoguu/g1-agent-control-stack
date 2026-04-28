@@ -1,0 +1,5 @@
+<launch>
+  <node pkg="motion_primitives" exec="holosama_controller_node" name="holosama_controller_node" output="screen">
+    <param from="$(find-pkg-share motion_primitives)/config/holosama.yaml"/>
+  </node>
+</launch>
