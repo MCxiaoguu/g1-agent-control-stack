@@ -5,3 +5,4 @@ agent_node:
     log_level: "INFO"
     bridge_host: "127.0.0.1"
     bridge_port: 9876
+    camera_topic: "/camera/camera/color/image_raw"

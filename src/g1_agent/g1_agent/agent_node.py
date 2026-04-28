@@ -1,15 +1,18 @@
-"""Agent ROS 2 node — talks to holosama_bridge over TCP for camera/TTS/hardware."""
+"""Agent ROS 2 node — subscribes to camera via ROS topic, talks to bridge for TTS."""
 
 import json
 import logging
 import os
 import socket
 import sys
+import threading
 import time
 
+import cv2
 import numpy as np
 import rclpy
 from rclpy.node import Node
+from sensor_msgs.msg import Image
 
 from g1_agent_msgs.srv import Describe, ExecuteMotion
 
@@ -76,12 +79,14 @@ class AgentNode(Node):
         self.declare_parameter('log_level', 'INFO')
         self.declare_parameter('bridge_host', '127.0.0.1')
         self.declare_parameter('bridge_port', 9876)
+        self.declare_parameter('camera_topic', '/camera/camera/color/image_raw')
 
         model = self.get_parameter('model').get_parameter_value().string_value
         replan_interval = self.get_parameter('replan_interval').get_parameter_value().double_value
         log_level = self.get_parameter('log_level').get_parameter_value().string_value
         bridge_host = self.get_parameter('bridge_host').get_parameter_value().string_value
         bridge_port = self.get_parameter('bridge_port').get_parameter_value().integer_value
+        camera_topic = self.get_parameter('camera_topic').get_parameter_value().string_value
 
         logging.basicConfig(
             level=getattr(logging, log_level),
@@ -99,10 +104,17 @@ class AgentNode(Node):
         self._bridge = BridgeClient(bridge_host, bridge_port)
         try:
             self._bridge.connect()
-            resp = self._bridge.call({"cmd": "ping"})
-            self.get_logger().info("Bridge connected at %s:%d", bridge_host, bridge_port)
+            self._bridge.call({"cmd": "ping"})
+            self.get_logger().info("Bridge connected at %s:%d" % (bridge_host, bridge_port))
         except ConnectionRefusedError:
-            self.get_logger().error("Bridge not running at %s:%d — start holosama_bridge.py first", bridge_host, bridge_port)
+            self.get_logger().error(
+                f"Bridge not running at {bridge_host}:{bridge_port} — start holosama_bridge.py first"
+            )
+
+        self._latest_frame: np.ndarray | None = None
+        self._frame_lock = threading.Lock()
+        self.create_subscription(Image, camera_topic, self._image_callback, 1)
+        self.get_logger().info("Subscribed to camera topic: %s" % camera_topic)
 
         self._backend_clients: dict[str, rclpy.client.Client] = {}
         available_actions = self._discover_backends()
@@ -151,6 +163,27 @@ class AgentNode(Node):
         self._loop.run()
         self.get_logger().info("Agent loop started")
 
+    def _image_callback(self, msg: Image):
+        if msg.encoding == 'rgb8':
+            frame = np.frombuffer(msg.data, dtype=np.uint8).reshape(msg.height, msg.width, 3)
+        elif msg.encoding == 'bgr8':
+            raw = np.frombuffer(msg.data, dtype=np.uint8).reshape(msg.height, msg.width, 3)
+            frame = cv2.cvtColor(raw, cv2.COLOR_BGR2RGB)
+        else:
+            frame = np.frombuffer(msg.data, dtype=np.uint8).reshape(msg.height, msg.width, -1)
+        with self._frame_lock:
+            self._latest_frame = frame
+
+    def get_camera_frame(self, timeout: float = 5.0) -> np.ndarray | None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with self._frame_lock:
+                if self._latest_frame is not None:
+                    return self._latest_frame.copy()
+            time.sleep(0.1)
+        self.get_logger().warn("Camera frame timeout after %.1fs" % timeout)
+        return None
+
     def _discover_backends(self) -> list[tuple[str, str]]:
         all_actions: list[tuple[str, str]] = []
 
@@ -176,7 +209,7 @@ class AgentNode(Node):
         for service_name, _ in describe_services:
             client = self.create_client(Describe, service_name)
             if not client.wait_for_service(timeout_sec=5.0):
-                self.get_logger().warn("Timeout waiting for %s", service_name)
+                self.get_logger().warn("Timeout waiting for %s" % service_name)
                 continue
 
             request = Describe.Request()
@@ -184,12 +217,12 @@ class AgentNode(Node):
             rclpy.spin_until_future_complete(self, future, timeout_sec=5.0)
 
             if future.result() is None:
-                self.get_logger().warn("No response from %s", service_name)
+                self.get_logger().warn("No response from %s" % service_name)
                 continue
 
             resp = future.result()
             self.get_logger().info(
-                "Discovered backend: %s (%d actions)", resp.name, len(resp.actions)
+                "Discovered backend: %s (%d actions)" % (resp.name, len(resp.actions))
             )
 
             execute_service = service_name.replace('/describe', '/execute')
@@ -197,14 +230,14 @@ class AgentNode(Node):
             if execute_client.wait_for_service(timeout_sec=5.0):
                 self._backend_clients[resp.name] = execute_client
             else:
-                self.get_logger().warn("No ~/execute service for %s", resp.name)
+                self.get_logger().warn("No ~/execute service for %s" % resp.name)
                 continue
 
             for action, desc in zip(resp.actions, resp.action_descriptions):
                 all_actions.append((action, desc))
 
-        self.get_logger().info("Discovery complete: %d total actions from %d backends",
-                               len(all_actions), len(self._backend_clients))
+        self.get_logger().info("Discovery complete: %d total actions from %d backends" % (
+            len(all_actions), len(self._backend_clients)))
         return all_actions
 
     def _execute_motion(self, action: str, parameters_json: str) -> tuple[bool, str]:
@@ -222,19 +255,6 @@ class AgentNode(Node):
             else:
                 logger.warning("No response from backend %s", name)
         return (False, "No available backend")
-
-    def get_camera_frame(self, timeout: float = 5.0) -> np.ndarray | None:
-        try:
-            resp = self._bridge.call({"cmd": "get_frame"})
-            if resp.get("ok") and resp.get("frame"):
-                raw = np.frombuffer(
-                    __import__("base64").b64decode(resp["frame"]),
-                    dtype=np.dtype(resp["dtype"]),
-                )
-                return raw.reshape(resp["shape"])
-        except Exception:
-            self.get_logger().warn("Bridge get_frame failed", exc_info=True)
-        return None
 
     def speak(self, text: str) -> float:
         try:

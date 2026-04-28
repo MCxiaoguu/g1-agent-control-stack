@@ -20,8 +20,6 @@ import socket
 import struct
 import threading
 import time
-import base64
-
 import numpy as np
 
 logging.basicConfig(
@@ -43,12 +41,10 @@ ACTIONS = {
 
 class RobotBridge:
 
-    def __init__(self, robot_ip: str, camera_port: int, dds_interface: str):
+    def __init__(self, robot_ip: str, dds_interface: str):
         self._robot_ip = robot_ip
-        self._camera_port = camera_port
         self._dds_interface = dds_interface
         self._robot = None
-        self._camera = None
         self._audio_client = None
         self._openai_client = None
         self._connected = False
@@ -57,7 +53,6 @@ class RobotBridge:
         from unitree_sdk2py.core.channel import ChannelFactoryInitialize
         ChannelFactoryInitialize(0, self._dds_interface)
 
-        from lerobot.cameras.zmq.configuration_zmq import ZMQCameraConfig
         from lerobot.robots.unitree_g1.config_unitree_g1 import UnitreeG1Config
         from lerobot.robots.unitree_g1.unitree_g1 import UnitreeG1
 
@@ -66,14 +61,7 @@ class RobotBridge:
             robot_ip=self._robot_ip,
             dex3=True,
             controller="HolosomaLocomotionController",
-            cameras={
-                "head_camera": ZMQCameraConfig(
-                    server_address=self._robot_ip,
-                    port=self._camera_port,
-                    camera_name="head_camera",
-                    width=640, height=480, fps=30,
-                )
-            },
+            cameras={},
         )
         self._robot = UnitreeG1(cfg)
         self._robot.connect()
@@ -144,30 +132,6 @@ class RobotBridge:
             return True, ""
         except Exception as e:
             return False, str(e)
-
-    def get_frame(self) -> str | None:
-        if not self._connected:
-            return None
-        try:
-            obs = self._robot.get_observation()
-            frame = obs.get("head_camera")
-            if frame is not None and isinstance(frame, np.ndarray):
-                return base64.b64encode(frame.tobytes()).decode()
-        except Exception:
-            pass
-        return None
-
-    def get_frame_shape(self) -> tuple | None:
-        if not self._connected:
-            return None
-        try:
-            obs = self._robot.get_observation()
-            frame = obs.get("head_camera")
-            if frame is not None and isinstance(frame, np.ndarray):
-                return frame.shape, frame.dtype.str
-        except Exception:
-            pass
-        return None
 
     def speak(self, text: str) -> float:
         if not self._openai_client or not self._audio_client:
@@ -254,14 +218,6 @@ def dispatch(req: dict, bridge: RobotBridge) -> dict:
         ok, msg = bridge.execute(action, params)
         return {"ok": ok, "error": msg}
 
-    elif cmd == "get_frame":
-        info = bridge.get_frame_shape()
-        if info is None:
-            return {"ok": False, "error": "no frame"}
-        shape, dtype = info
-        frame_b64 = bridge.get_frame()
-        return {"ok": True, "frame": frame_b64, "shape": list(shape), "dtype": dtype}
-
     elif cmd == "speak":
         text = req.get("text", "")
         duration = bridge.speak(text)
@@ -278,11 +234,10 @@ def main():
     parser = argparse.ArgumentParser(description="Lerobot hardware bridge")
     parser.add_argument("--port", type=int, default=9876)
     parser.add_argument("--robot-ip", type=str, default="192.168.123.164")
-    parser.add_argument("--camera-port", type=int, default=5555)
     parser.add_argument("--dds-interface", type=str, default="enP8p1s0")
     args = parser.parse_args()
 
-    bridge = RobotBridge(args.robot_ip, args.camera_port, args.dds_interface)
+    bridge = RobotBridge(args.robot_ip, args.dds_interface)
     bridge.connect()
 
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
