@@ -1,4 +1,12 @@
-"""Agent ROS 2 node — subscribes to camera via ROS topic, talks to bridge for TTS."""
+"""Agent ROS 2 node — subscribes to camera via ROS topic, talks to bridge for TTS.
+
+Start/stop the agent loop via topics:
+  ros2 topic pub --once /agent_node/start std_msgs/Empty
+  ros2 topic pub --once /agent_node/stop std_msgs/Empty
+
+Send user commands:
+  ros2 topic pub --once /agent_node/user_input std_msgs/String "data: 'go to kitchen'"
+"""
 
 import json
 import logging
@@ -13,7 +21,7 @@ import numpy as np
 import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import Image
-from std_msgs.msg import String
+from std_msgs.msg import Empty, String
 
 from g1_agent_msgs.srv import Describe, ExecuteMotion
 
@@ -29,11 +37,11 @@ from g1_agent.logger import DashboardServer
 logger = logging.getLogger(__name__)
 
 ROBOT_IP = "192.168.123.164"
+CAMERA_PORT = 5555
 _SILENCE_WAV = _encode_wav_from_pcm16(b"\x00" * 160, 16000)
 
 
 class RosTopicVoiceListener:
-    """Drop-in replacement for TypedVoiceListener that receives text via ROS topic."""
 
     def __init__(self):
         self._pending_text: str | None = None
@@ -63,7 +71,6 @@ class RosTopicVoiceListener:
 
     def mute(self, seconds: float):
         pass
-CAMERA_PORT = 5555
 
 
 class BridgeClient:
@@ -115,6 +122,7 @@ class AgentNode(Node):
         self.declare_parameter('bridge_host', '127.0.0.1')
         self.declare_parameter('bridge_port', 9876)
         self.declare_parameter('camera_topic', '/camera/camera/color/image_raw')
+        self.declare_parameter('agent_log_only', False)
 
         model = self.get_parameter('model').get_parameter_value().string_value
         replan_interval = self.get_parameter('replan_interval').get_parameter_value().double_value
@@ -122,13 +130,26 @@ class AgentNode(Node):
         bridge_host = self.get_parameter('bridge_host').get_parameter_value().string_value
         bridge_port = self.get_parameter('bridge_port').get_parameter_value().integer_value
         camera_topic = self.get_parameter('camera_topic').get_parameter_value().string_value
+        agent_log_only = self.get_parameter('agent_log_only').get_parameter_value().bool_value
 
         logging.basicConfig(
             level=getattr(logging, log_level),
             format="%(asctime)s [%(name)s] %(levelname)s: %(message)s",
             force=True,
         )
-        for name in ["httpx", "openai", "google", "urllib3", "httpcore"]:
+        noisy_loggers = ["httpx", "openai", "google", "urllib3", "httpcore"]
+        if agent_log_only:
+            noisy_loggers += [
+                "launch", "launch_ros", "foxglove_bridge",
+                "rtabmap", "rgbd_odometry", "octomap_server",
+                "robot_state_publisher", "joint_state_publisher",
+                "realsense2_camera_node", "livox_lidar_publisher",
+                "tf2_ros", "tf2", "rcl", "rclpy",
+            ]
+            logging.getLogger().setLevel(logging.WARNING)
+            logging.getLogger("g1_agent").setLevel(getattr(logging, log_level))
+            logging.getLogger("bridge").setLevel(getattr(logging, log_level))
+        for name in noisy_loggers:
             logging.getLogger(name).setLevel(logging.WARNING)
 
         gemini_key = os.environ.get("GEMINI_API_KEY")
@@ -149,54 +170,75 @@ class AgentNode(Node):
         self._latest_frame: np.ndarray | None = None
         self._frame_lock = threading.Lock()
         self.create_subscription(Image, camera_topic, self._image_callback, 1)
-        self.get_logger().info("Subscribed to camera topic: %s" % camera_topic)
+        self.get_logger().info("Subscribed to camera: %s" % camera_topic)
 
         self._backend_clients: dict[str, rclpy.client.Client] = {}
         available_actions = self._discover_backends()
 
-        planner = HighLevelPlanner(gemini_api_key=gemini_key, model=model)
-        planner.initialize()
+        self._planner = HighLevelPlanner(gemini_api_key=gemini_key, model=model)
+        self._planner.initialize()
         self.get_logger().info("High-level planner initialized")
 
-        low_level = LowLevelAgent(gemini_api_key=gemini_key, model=model)
-        low_level.initialize(available_actions=available_actions)
+        self._low_level = LowLevelAgent(gemini_api_key=gemini_key, model=model)
+        self._low_level.initialize(available_actions=available_actions)
         self.get_logger().info("Low-level agent initialized")
 
         self._listener = RosTopicVoiceListener()
         self.create_subscription(String, '~/user_input', self._user_input_callback, 10)
-        self.get_logger().info("Listening for user input on ~/user_input topic")
+        self.get_logger().info("Listening on ~/user_input")
 
-        monitor = Monitor()
-        executor = ActionExecutor(
+        self._monitor = Monitor()
+        self._executor = ActionExecutor(
             service_call_fn=self._execute_motion,
-            monitor=monitor,
+            monitor=self._monitor,
         )
 
-        memory_io = MemoryIO(root="artifacts/memory")
-        memory = Memory(io=memory_io)
+        self._memory_io = MemoryIO(root="artifacts/memory")
+        self._memory = Memory(io=self._memory_io)
 
-        dashboard = DashboardServer(
+        self._dashboard = DashboardServer(
             camera_host=ROBOT_IP,
             camera_port=CAMERA_PORT,
-            memory=memory,
+            memory=self._memory,
         )
-        dashboard.start()
-        self.get_logger().info("Dashboard started at http://0.0.0.0:8080")
+        self._dashboard.start()
+        self.get_logger().info("Dashboard at http://0.0.0.0:8080")
+
+        self._replan_interval = replan_interval
+        self._loop: AgentLoop | None = None
+
+        self.create_subscription(Empty, '~/start', self._start_callback, 1)
+        self.create_subscription(Empty, '~/stop', self._stop_callback, 1)
+
+        self.get_logger().info("Agent node ready — publish to ~/start to begin")
+
+    def _start_callback(self, msg: Empty):
+        if self._loop is not None:
+            self.get_logger().warn("Agent already running")
+            return
 
         self._loop = AgentLoop(
-            planner=planner,
-            low_level=low_level,
-            executor=executor,
+            planner=self._planner,
+            low_level=self._low_level,
+            executor=self._executor,
             get_camera_frame_fn=self.get_camera_frame,
             speak_fn=self.speak,
             listener=self._listener,
-            memory=memory,
-            dashboard=dashboard,
-            replan_interval=replan_interval,
+            memory=self._memory,
+            dashboard=self._dashboard,
+            replan_interval=self._replan_interval,
         )
-
         self._loop.run()
-        self.get_logger().info("Agent loop started")
+        self.get_logger().info("Agent loop STARTED")
+
+    def _stop_callback(self, msg: Empty):
+        if self._loop is None:
+            self.get_logger().warn("Agent not running")
+            return
+
+        self._loop.stop()
+        self._loop = None
+        self.get_logger().info("Agent loop STOPPED")
 
     def _user_input_callback(self, msg: String):
         text = msg.data.strip()
@@ -236,9 +278,7 @@ class AgentNode(Node):
         ]
 
         if not describe_services:
-            self.get_logger().warn(
-                "No backend ~/describe services found, waiting 5s and retrying..."
-            )
+            self.get_logger().warn("No ~/describe services found, retrying in 5s...")
             time.sleep(5.0)
             service_names_and_types = self.get_service_names_and_types()
             describe_services = [
@@ -271,13 +311,13 @@ class AgentNode(Node):
             if execute_client.wait_for_service(timeout_sec=5.0):
                 self._backend_clients[resp.name] = execute_client
             else:
-                self.get_logger().warn("No ~/execute service for %s" % resp.name)
+                self.get_logger().warn("No ~/execute for %s" % resp.name)
                 continue
 
             for action, desc in zip(resp.actions, resp.action_descriptions):
                 all_actions.append((action, desc))
 
-        self.get_logger().info("Discovery complete: %d total actions from %d backends" % (
+        self.get_logger().info("Discovery: %d actions from %d backends" % (
             len(all_actions), len(self._backend_clients)))
         return all_actions
 
@@ -306,8 +346,9 @@ class AgentNode(Node):
             return 0.0
 
     def destroy_node(self):
-        self.get_logger().info("Stopping agent...")
-        self._loop.stop()
+        self.get_logger().info("Shutting down agent...")
+        if self._loop is not None:
+            self._loop.stop()
         self._bridge.close()
         super().destroy_node()
 

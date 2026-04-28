@@ -1,6 +1,7 @@
 from launch import LaunchDescription
-from launch.actions import IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import LaunchConfiguration
 from launch_xml.launch_description_sources import XMLLaunchDescriptionSource
 from launch_ros.actions import Node
 from ament_index_python.packages import get_package_share_directory
@@ -8,6 +9,11 @@ import os
 
 
 def generate_launch_description():
+    agent_log_only_arg = DeclareLaunchArgument(
+        'agent_log_only', default_value='false',
+        description='Suppress non-agent node output (set to true for cleaner agent logs)'
+    )
+
     g1_bringup_share = get_package_share_directory("g1_navigation_bringup")
 
     livox_mid360_launch = IncludeLaunchDescription(
@@ -52,7 +58,13 @@ def generate_launch_description():
         )
     )
 
+    agent_log_only = LaunchConfiguration('agent_log_only')
+
+    nav_output = 'log'  # always log nav nodes to file, not screen
+    foxglove_output = 'log'
+
     return LaunchDescription([
+        agent_log_only_arg,
         robot_state,
         realsense_d435i_launch,
         livox_mid360_launch,
@@ -61,6 +73,7 @@ def generate_launch_description():
             package='foxglove_bridge',
             executable='foxglove_bridge',
             name='foxglove_bridge',
+            output=foxglove_output,
         ),
         motion_primitives_launch,
         agent_launch,
