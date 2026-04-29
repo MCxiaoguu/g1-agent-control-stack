@@ -106,11 +106,11 @@ class ActionExecutor:
             cancel_event.set()
             handle.complete(ActionStatus.FAILED)
             return
-        finally:
-            # Cleanup: zero velocities when this motion thread exits.
-            # Equivalent of old Action.cleanup() — ensures the robot stops
-            # when motion changes or is cancelled. Adapt this if the bridge
-            # protocol changes or new motion backends need different cleanup.
+
+        # Cleanup: zero velocities when this motion thread is cancelled.
+        # Only fires when cancel_event was set (motion change or explicit stop).
+        # Equivalent of old Action.cleanup() — adapt if bridge protocol changes.
+        if cancel_event.is_set():
             try:
                 self._call("stop", "{}")
             except Exception:
