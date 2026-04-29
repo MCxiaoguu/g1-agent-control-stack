@@ -28,6 +28,7 @@ setup(
     entry_points={
         'console_scripts': [
             'holosama_controller_node = g1_motion_primitives.holosama_controller_node:main',
+            'nav_joy_bridge = g1_motion_primitives.nav_joy_bridge:main',
         ],
     },
 )
