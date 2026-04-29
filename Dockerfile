@@ -61,7 +61,8 @@ RUN . ~/miniconda3/bin/activate
 RUN conda init --all && \
     conda tos accept --override-channels --channel https://repo.anaconda.com/pkgs/main && \
     conda tos accept --override-channels --channel https://repo.anaconda.com/pkgs/r && \
-    conda create -y -n g1-agent python=3.12
+    conda create -y -n g1-agent python=3.12 && \
+    ~/miniconda3/envs/g1-agent/bin/pip install openai
 
 # install unitree sdk
 RUN git clone https://github.com/eclipse-cyclonedds/cyclonedds -b releases/0.10.x /cyclonedds && \

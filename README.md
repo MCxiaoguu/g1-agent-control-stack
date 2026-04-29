@@ -4,102 +4,42 @@ Two-level LLM agent for the Unitree G1 humanoid robot. A high-level planner (Gem
 
 ## Setup
 
-### 1. Create conda env
+Simply ensure the submodules are loaded, then build the docker image.
 
 ```bash
-conda create -y -n g1-agent python=3.12
-conda activate g1-agent
+git submodule update --init --recursive
+docker build --network=host . -t g1-agent
 ```
 
-### 2. Install the Unitree SDK
+## Running the agent
+
+### 1. Start the docker container
 
 ```bash
-git clone https://github.com/unitreerobotics/unitree_sdk2_python.git
-git clone https://github.com/eclipse-cyclonedds/cyclonedds -b releases/0.10.x
-cd cyclonedds && mkdir build install && cd build
-cmake .. -DCMAKE_INSTALL_PREFIX=../install
-cmake --build . --target install
-cd ~/unitree_sdk2_python
-export CYCLONEDDS_HOME=~/cyclonedds/install
-pip install -e .
+docker run -it --rm --name ros2-humble-nav \
+  --network host \
+  --privileged \
+  -v /dev:/dev \
+  -v "$(pwd):/ros2_ws" \
+  -w /ros2_ws \
+  g1-agent
 ```
 
-### 3. Install Lerobot with Dex3 support
+### 2. Build the packages
 
 ```bash
-git clone git@github.com:owenonline/lerobot.git
-cd lerobot
-conda install -c conda-forge "pinocchio>=3.0.0,<4.0.0"
-python -m pip install -e '.[unitree_g1]'
+cd /ros2_ws
+bash scripts/build_packages.sh
 ```
 
-### 4. Install agent dependencies
+### 3. Run the agent
 
 ```bash
-sudo apt-get update
-sudo apt-get install libportaudio2
-pip install -r requirements.txt
+cd /ros2_ws
+bash scripts/run_agent.sh
 ```
 
-## Running
-
-### SDK mode (default — recommended for testing)
-
-Uses the robot's built-in sport service for locomotion and gestures. No Groot controller needed.
-
-**1. Start the G1 camera server** (on the robot or over SSH):
-
-```bash
-conda activate g1-agent
-cd lerobot
-python src/lerobot/robots/unitree_g1/run_g1_server.py --camera --dex3
-```
-
-**2. Run the agent:**
-
-```bash
-source .env  # OPENAI_API_KEY and GEMINI_API_KEY
-python -m agent.harness.main --controller sdk --replan-time 2.0
-```
-
-### Groot mode (neural locomotion controller)
-
-Uses lerobot's GrootLocomotionController for learned locomotion. Gestures not available (controller conflict).
-
-**1. Start the G1 server:**
-
-```bash
-conda activate g1-agent
-cd lerobot
-python src/lerobot/robots/unitree_g1/run_g1_server.py --camera --dex3
-```
-
-**2. Run the agent:**
-
-```bash
-source .env
-python -m agent.harness.main --controller groot --replan-time 2.0
-```
-
-### Dryrun (no robot)
-
-```bash
-source .env
-python -m agent.harness.main --dryrun --replan-time 2.0
-```
-
-### Options
-
-| Flag | Default | Description |
-|------|---------|-------------|
-| `--controller` | `sdk` | `sdk` (built-in sport service) or `groot` (lerobot neural controller) |
-| `--replan-time` | `2.0` | Seconds between high-level planner cycles |
-| `--model` | `gemini-robotics-er-1.6-preview` | Gemini model for both agents |
-| `--dryrun` | off | Skip robot hardware, log commands only |
-| `--mic-server` | none | URL for remote microphone server |
-| `--log-level` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` |
-
-## Architecture
+## Architecture (old)
 
 See `agent/AGENT_CLAUDE.md` for the full design document.
 
