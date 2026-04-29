@@ -1,0 +1,5 @@
+<launch>
+  <node pkg="g1_agent_brain" exec="agent_node" name="agent_node" output="screen">
+    <param from="$(find-pkg-share g1_agent_brain)/config/agent.yaml"/>
+  </node>
+</launch>

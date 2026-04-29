@@ -1,9 +1,0 @@
-/**:
-  ros__parameters:
-    frame_id: pelvis
-    odom_frame_id: odom
-    publish_tf: true
-    approx_sync: true
-    queue_size: 30
-    Odom/Strategy: "0"
-    Vis/MinInliers: "15"

@@ -1,0 +1,28 @@
+dijkstra_planner:
+  ros__parameters:
+    map_topic: /map
+    odom_topic: /rtabmap/odom
+    goal_topic: /g1_nav2point/goal
+    path_topic: /g1_nav2point/path
+    occ_threshold: 50
+    inflation_radius_m: 0.10
+    turn_cost_gain: 2.0
+    smooth_samples_per_segment: 8
+    simplify_min_dist: 0.02
+    shortcut_enable: true
+
+nav2point:
+  ros__parameters:
+    odom_topic: /rtabmap/odom
+    path_topic: /g1_nav2point/path
+    joy_topic: /g1_nav2point/auto_joy
+    auto_enable_topic: /g1_nav2point/auto_enable
+    publish_rate: 50.0
+    pos_kp: 0.8
+    yaw_kp: 1.5
+    waypoint_tolerance: 0.20
+    goal_tolerance: 0.50
+    goal_yaw_tolerance: 0.7854
+    vx_limit: 0.6
+    vy_limit: 0.6
+    wz_limit: 0.5

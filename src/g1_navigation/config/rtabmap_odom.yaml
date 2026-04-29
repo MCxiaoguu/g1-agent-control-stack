@@ -1,0 +1,25 @@
+/**:
+  ros__parameters:
+    frame_id: pelvis
+    odom_frame_id: odom
+    publish_tf: true
+    approx_sync: true
+    queue_size: 30
+    expected_update_rate: 15.0
+    Odom/Strategy: "1"
+    Odom/GuessMotion: "true"
+    Odom/ScanKeyFrameThr: "0.4"
+    Icp/PointToPlane: "true"
+    Icp/Iterations: "10"
+    Icp/VoxelSize: "0.1"
+    Icp/Epsilon: "0.001"
+    Icp/PointToPlaneK: "20"
+    Icp/PointToPlaneRadius: "0"
+    Icp/MaxTranslation: "3"
+    Icp/MaxCorrespondenceDistance: "1.0"
+    Icp/Strategy: "1"
+    Icp/OutlierRatio: "0.7"
+    Icp/CorrespondenceRatio: "0.01"
+    OdomF2M/ScanMaxSize: "15000"
+    OdomF2M/ScanSubtractRadius: "0.1"
+    OdomF2M/BundleAdjustment: "false"
