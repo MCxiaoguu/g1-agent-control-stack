@@ -221,7 +221,8 @@ class AgentLoop:
         if self._shutdown:
             return
 
-        if self._memory.get("active_subtask") is None:
+        current = self._memory.get("active_subtask")
+        if current is None or current is not subtask:
             return
 
         motion = result["motion"]

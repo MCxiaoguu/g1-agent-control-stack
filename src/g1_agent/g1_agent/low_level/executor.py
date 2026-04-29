@@ -25,11 +25,10 @@ class ActionHandle:
 
 
 class ActionExecutor:
-    """Dispatches motion commands via a ROS service client.
+    """Dispatches motion commands via bridge service call.
 
-    The service_call_fn is injected by agent_node — it calls the
-    appropriate backend's ~/execute service synchronously and returns
-    (success: bool, message: str).
+    Sends the command once — the robot's controller loop holds the
+    velocity until a new command overrides it. No continuous resending.
     """
 
     def __init__(self, service_call_fn, monitor: Monitor):
@@ -47,9 +46,29 @@ class ActionExecutor:
             self._current_handle = ActionHandle()
             return self._current_handle
 
+        with self._lock:
+            if self._current_cancel is not None:
+                self._current_cancel.set()
+            cancel_event = threading.Event()
+            self._current_cancel = cancel_event
+
+        params_json = json.dumps(parameters or {})
+        success, message = self._call(motion, params_json)
+        if not success:
+            logger.warning("Execute failed for '%s': %s", motion, message)
+
         self._monitor.set_active_motion(motion)
-        self._current_handle = self._submit(motion, parameters or {})
-        return self._current_handle
+        handle = ActionHandle()
+        self._current_handle = handle
+
+        threading.Thread(
+            target=self._monitor_loop,
+            args=(cancel_event, handle),
+            daemon=True,
+            name=f"monitor-{motion}",
+        ).start()
+
+        return handle
 
     def stop(self) -> None:
         with self._lock:
@@ -57,72 +76,13 @@ class ActionExecutor:
                 self._current_cancel.set()
             self._current_cancel = None
         self._call("stop", "{}")
-
-    def _submit(self, motion: str, parameters: dict) -> ActionHandle:
-        handle = ActionHandle()
-
-        with self._lock:
-            if self._current_cancel is not None:
-                self._current_cancel.set()
-            cancel_event = threading.Event()
-            self._current_cancel = cancel_event
-
-        thread = threading.Thread(
-            target=self._run_and_monitor,
-            args=(motion, parameters, cancel_event, handle),
-            daemon=True,
-            name=f"action-{motion}",
-        )
-        thread.start()
-        return handle
-
-    def _run_and_monitor(
-        self,
-        motion: str,
-        parameters: dict,
-        cancel_event: threading.Event,
-        handle: ActionHandle,
-    ) -> None:
-        monitor_thread = threading.Thread(
-            target=self._monitor_loop,
-            args=(cancel_event, handle),
-            daemon=True,
-            name="monitor-poll",
-        )
-        monitor_thread.start()
-
-        try:
-            while not cancel_event.is_set():
-                params_json = json.dumps(parameters)
-                success, message = self._call(motion, params_json)
-                if not success:
-                    logger.warning("Execute service returned failure: %s", message)
-                    cancel_event.set()
-                    handle.complete(ActionStatus.FAILED)
-                    return
-                time.sleep(0.05)
-        except Exception:
-            logger.exception("Action %s failed", motion)
-            cancel_event.set()
-            handle.complete(ActionStatus.FAILED)
-            return
-
-        # Cleanup: zero velocities when this motion thread is cancelled.
-        # Only fires when cancel_event was set (motion change or explicit stop).
-        # Equivalent of old Action.cleanup() — adapt if bridge protocol changes.
-        if cancel_event.is_set():
-            try:
-                self._call("stop", "{}")
-            except Exception:
-                pass
-
-        handle.complete(ActionStatus.DONE)
+        self._monitor.set_active_motion("stop")
 
     def _monitor_loop(self, cancel_event: threading.Event, handle: ActionHandle) -> None:
         while not cancel_event.is_set():
             status = self._monitor.check()
             if status == ActionStatus.FAILED:
-                logger.warning("Monitor detected failure, cancelling action")
+                logger.warning("Monitor detected failure")
                 cancel_event.set()
                 handle.complete(ActionStatus.FAILED)
                 return
