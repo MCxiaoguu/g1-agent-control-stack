@@ -75,6 +75,8 @@ class WorldState:
         self.y = 0.0
         self.yaw = 0.0
         self.active_landmarks = list(LANDMARKS)
+        self.current_motion = "stop"
+        self.cmd_count = 0
         self.lock = threading.Lock()
 
     def apply_locomotion(self, lx: float, ly: float, rx: float, ry: float):
@@ -82,6 +84,7 @@ class WorldState:
             self.y += POSITION_STEP * ly
             self.x += POSITION_STEP * lx
             self.yaw += YAW_STEP * rx
+            self.cmd_count += 1
 
 
 class DummyBridge:
@@ -100,6 +103,12 @@ class DummyBridge:
     def execute_named_action(self, action: str, params: dict) -> tuple[bool, str]:
         if action not in NAMED_ACTIONS:
             return False, f"Unknown action: {action}"
+
+        prev = self._world.current_motion
+        if action != prev:
+            logger.info(">>> MOTION CHANGE: %s → %s", prev, action)
+        self._world.current_motion = action
+
         speed = params.get("speed", 0.3)
         rotate_speed = params.get("rotate_speed", 0.4)
         if action == "walk":
@@ -180,14 +189,30 @@ def world_event_scheduler(world: WorldState, start_time: float, stop_event: thre
                 logger.info("[WORLD] changed: %s → %s", label, new_detail[:60])
 
 
-def status_printer(world: WorldState, stop_event: threading.Event):
+def status_printer(world: WorldState, start_time: float, stop_event: threading.Event):
+    prev_count = 0
     while not stop_event.is_set():
-        stop_event.wait(5.0)
+        stop_event.wait(2.0)
         if stop_event.is_set():
             break
         with world.lock:
             room = "HALLWAY" if world.y < 1.3 else "KITCHEN"
-            logger.info("[POS] %s (%.2f, %.2f, %.1f°)", room, world.x, world.y, world.yaw)
+            motion = world.current_motion
+            x, y, yaw = world.x, world.y, world.yaw
+            count = world.cmd_count
+        elapsed = time.monotonic() - start_time
+        cmds_since = count - prev_count
+        prev_count = count
+        motion_indicator = {
+            "walk": "▶ WALK",
+            "rotate_left": "↺ ROT_L",
+            "rotate_right": "↻ ROT_R",
+            "stop": "■ STOP",
+        }.get(motion, motion)
+        logger.info(
+            "[%5.0fs] %-10s │ %s (%.2f, %.2f, %.1f°) │ %d cmds/2s",
+            elapsed, motion_indicator, room, x, y, yaw, cmds_since,
+        )
 
 
 # --- TCP server (same protocol as lerobot_bridge.py) ---
@@ -272,7 +297,7 @@ def main():
 
     threading.Thread(
         target=status_printer,
-        args=(bridge.world, stop_event),
+        args=(bridge.world, start_time, stop_event),
         daemon=True,
     ).start()
 
