@@ -87,4 +87,7 @@ class HighLevelPlanner:
                     objective=args.get("objective"),
                     user_said=args.get("user_said"),
                 )
+            if part.function_call and part.function_call.name == "get_objects":
+                logger.info("Planner called get_objects (SLAM stub — returning empty)")
+                return PlanResult()
         raise ValueError("No plan() call in Gemini response")
