@@ -1,0 +1,6 @@
+bool include_coordinates
+---
+string[] labels
+string[] descriptions
+float64[] x
+float64[] y

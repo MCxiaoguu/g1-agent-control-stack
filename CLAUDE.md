@@ -72,3 +72,7 @@
 - Test ROS 2 nodes, including their communication behavior, as part of integration testing.
 - Aim for high test coverage (90-100%).
 - Avoid using arbitrary sleeps in tests, as they can make tests non-deterministic and flaky. Instead of sleeping to wait for a ROS message, use synchronization mechanisms or wait for the expected result with a proper timeout.
+
+IMPLEMENTATION RULES:
+Strict have import only on the top of the file. no if-based of try-execept based import. 
+Double check the safety considering any default scenario. 

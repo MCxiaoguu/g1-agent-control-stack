@@ -3,3 +3,11 @@ __pycache__/
 build/
 install/
 log/
+artifacts/memory/for_test/*
+artifacts/memory/dummy_test/*
+artifacts/memory/*
+.claude
+.pytest_cache
+**/__pycache__/
+**/build/
+**/install/

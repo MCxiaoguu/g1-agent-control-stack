@@ -1,0 +1,7 @@
+# Request (empty)
+---
+# Response
+string name
+string description
+string[] actions
+string[] action_descriptions

@@ -1,21 +1,15 @@
 #!/usr/bin/env python3
-"""Remote microphone server for the G1 agent.
+"""Remote microphone server.
 
-Captures audio from the local microphone, detects speech turns using RMS-based
-voice activity detection, and serves complete turns over HTTP. The agent always
-receives a full utterance or nothing — never a fragment mid-sentence.
+Captures audio locally, detects speech turns via VAD, serves complete turns over HTTP.
 
 Usage:
-    python mic_server.py [--port 8089]
+    python -m agent.harness.mic_server [--port 8089]
 
 Endpoints:
-    GET  /audio   — returns the most recent complete speech turn as WAV
-                    (16kHz int16 mono). Consumed once — second call returns empty.
-    POST /mute    — pauses recording for N seconds
-    GET  /health  — liveness check
-
-Dependencies (Mac):
-    pip install sounddevice numpy
+    GET  /audio  — latest complete speech turn as WAV (16kHz int16 mono), consumed once
+    POST /mute   — pause recording for N seconds
+    GET  /health — liveness check
 """
 
 import argparse
@@ -36,17 +30,16 @@ logging.basicConfig(
 )
 logger = logging.getLogger("mic_server")
 
-CAPTURE_RATE = 24000  # sounddevice capture rate
-OUTPUT_RATE = 16000   # WAV output rate
-BLOCK_SIZE = 2400     # 100ms chunks at 24kHz
+CAPTURE_RATE = 24000
+OUTPUT_RATE = 16000
+BLOCK_SIZE = 2400
 
-SPEECH_RMS_THRESHOLD = 500  # int16-scale RMS threshold for voice activity
-SILENCE_TIMEOUT_BLOCKS = 10  # consecutive silent blocks to end a turn (1 second)
-PREROLL_BLOCKS = 3           # 300ms of pre-speech audio to keep
+SPEECH_RMS_THRESHOLD = 500
+SILENCE_TIMEOUT_BLOCKS = 10
+PREROLL_BLOCKS = 3
 
 
 def _encode_wav_16k(pcm_int16_bytes: bytes) -> bytes:
-    """Wrap raw 16kHz int16 mono PCM bytes in a WAV header."""
     raw = pcm_int16_bytes
     header = struct.pack(
         "<4sI4s4sIHHIIHH4sI",
@@ -71,13 +64,11 @@ class MicApp:
     """Captures audio, detects speech turns via VAD, serves complete turns."""
 
     def __init__(self):
-        # Turn detection state (only touched by audio callback thread)
         self._speaking = False
         self._silence_blocks = 0
         self._turn_buffer = bytearray()
         self._preroll: deque[bytes] = deque(maxlen=PREROLL_BLOCKS)
 
-        # Completed turn (shared between callback and HTTP threads)
         self._completed_turn: bytes | None = None
         self._turn_lock = threading.Lock()
 
@@ -99,7 +90,7 @@ class MicApp:
         )
         self._stream.start()
         logger.info("Audio stream started (%dHz capture, %dHz output, %d-sample blocks)",
-                     CAPTURE_RATE, OUTPUT_RATE, BLOCK_SIZE)
+                    CAPTURE_RATE, OUTPUT_RATE, BLOCK_SIZE)
 
     def stop(self) -> None:
         self._stop = True
@@ -128,11 +119,9 @@ class MicApp:
             return time.monotonic() < self._mute_until
 
     def _audio_callback(self, indata, frames, time_info, status):
-        """Called by sounddevice for each 100ms block. Runs VAD and buffers turns."""
         if status:
             logger.warning("Audio status: %s", status)
         if self._is_muted():
-            # Reset turn state so muted audio doesn't bleed into next turn
             if self._speaking:
                 self._speaking = False
                 self._silence_blocks = 0
@@ -140,14 +129,12 @@ class MicApp:
             self._preroll.clear()
             return
 
-        # Resample 24kHz → 16kHz
         samples = indata[:, 0].astype(np.float32)
         n_out = int(len(samples) * OUTPUT_RATE / CAPTURE_RATE)
         indices = np.linspace(0, len(samples) - 1, n_out)
         resampled = np.interp(indices, np.arange(len(samples)), samples).astype(np.int16)
         pcm_bytes = resampled.tobytes()
 
-        # RMS voice activity detection (int16 scale)
         rms = np.sqrt(np.mean(samples ** 2))
         is_speech = rms > SPEECH_RMS_THRESHOLD
 
@@ -157,7 +144,6 @@ class MicApp:
                 self._speaking = True
                 self._silence_blocks = 0
                 self._turn_buffer.clear()
-                # Flush preroll (includes current block) into turn buffer
                 for block in self._preroll:
                     self._turn_buffer.extend(block)
                 self._preroll.clear()
@@ -179,7 +165,7 @@ class MicApp:
 
 
 class MicHandler(BaseHTTPRequestHandler):
-    """HTTP handler for audio endpoints."""
+    """HTTP handler: routes GET /audio, GET /health, POST /mute."""
 
     def do_GET(self):
         if self.path == "/audio":
@@ -223,7 +209,7 @@ class MicHandler(BaseHTTPRequestHandler):
         pass
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(description="Remote mic server for G1 agent")
     parser.add_argument("--port", type=int, default=8089)
     args = parser.parse_args()
