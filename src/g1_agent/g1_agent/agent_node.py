@@ -31,13 +31,11 @@ from g1_agent.low_level.executor import ActionExecutor
 from g1_agent.low_level.low_level_agent import LowLevelAgent
 from g1_agent.low_level.monitor import Monitor
 from g1_agent.harness.loop import AgentLoop
-from g1_agent.harness.voice import _encode_wav_from_pcm16
+from g1_agent.harness.voice import RemoteVoiceListener, VoiceListener, _encode_wav_from_pcm16
 from g1_agent.logger import DashboardServer
 
 logger = logging.getLogger(__name__)
 
-ROBOT_IP = "192.168.123.164"
-CAMERA_PORT = 5555
 _SILENCE_WAV = _encode_wav_from_pcm16(b"\x00" * 160, 16000)
 
 
@@ -123,6 +121,8 @@ class AgentNode(Node):
         self.declare_parameter('bridge_port', 9876)
         self.declare_parameter('camera_topic', '/camera/camera/color/image_raw')
         self.declare_parameter('agent_log_only', False)
+        self.declare_parameter('voice_mode', 'topic')
+        self.declare_parameter('mic_server_url', 'http://192.168.123.100:8089')
 
         model = self.get_parameter('model').get_parameter_value().string_value
         replan_interval = self.get_parameter('replan_interval').get_parameter_value().double_value
@@ -131,6 +131,8 @@ class AgentNode(Node):
         bridge_port = self.get_parameter('bridge_port').get_parameter_value().integer_value
         camera_topic = self.get_parameter('camera_topic').get_parameter_value().string_value
         agent_log_only = self.get_parameter('agent_log_only').get_parameter_value().bool_value
+        voice_mode = self.get_parameter('voice_mode').get_parameter_value().string_value
+        mic_server_url = self.get_parameter('mic_server_url').get_parameter_value().string_value
 
         logging.basicConfig(
             level=getattr(logging, log_level),
@@ -164,8 +166,17 @@ class AgentNode(Node):
             self.get_logger().info("Bridge connected at %s:%d" % (bridge_host, bridge_port))
         except ConnectionRefusedError:
             self.get_logger().error(
-                f"Bridge not running at {bridge_host}:{bridge_port} — start holosama_bridge.py first"
+                f"Bridge not running at {bridge_host}:{bridge_port} — start lerobot_bridge.py first"
             )
+
+        self._memory_io = MemoryIO(root="artifacts/memory")
+        self._memory = Memory(io=self._memory_io)
+
+        self._dashboard = DashboardServer(
+            memory=self._memory,
+        )
+        self._dashboard.start()
+        self.get_logger().info("Dashboard at http://0.0.0.0:8080")
 
         self._latest_frame: np.ndarray | None = None
         self._frame_lock = threading.Lock()
@@ -183,9 +194,18 @@ class AgentNode(Node):
         self._low_level.initialize(available_actions=available_actions)
         self.get_logger().info("Low-level agent initialized")
 
-        self._listener = RosTopicVoiceListener()
+        if voice_mode == "remote":
+            self._listener = RemoteVoiceListener(server_url=mic_server_url)
+            self._listener.start()
+            self.get_logger().info("Voice mode: remote mic server at %s" % mic_server_url)
+        elif voice_mode == "local":
+            self._listener = VoiceListener()
+            self._listener.start()
+            self.get_logger().info("Voice mode: local microphone")
+        else:
+            self._listener = RosTopicVoiceListener()
+            self.get_logger().info("Voice mode: ROS topic ~/user_input")
         self.create_subscription(String, '~/user_input', self._user_input_callback, 10)
-        self.get_logger().info("Listening on ~/user_input")
 
         self._monitor = Monitor()
         self._executor = ActionExecutor(
@@ -193,19 +213,9 @@ class AgentNode(Node):
             monitor=self._monitor,
         )
 
-        self._memory_io = MemoryIO(root="artifacts/memory")
-        self._memory = Memory(io=self._memory_io)
-
-        self._dashboard = DashboardServer(
-            camera_host=ROBOT_IP,
-            camera_port=CAMERA_PORT,
-            memory=self._memory,
-        )
-        self._dashboard.start()
-        self.get_logger().info("Dashboard at http://0.0.0.0:8080")
-
         self._replan_interval = replan_interval
         self._loop: AgentLoop | None = None
+        self._hold_timer: rclpy.timer.Timer | None = None
 
         self.create_subscription(Empty, '~/start', self._start_callback, 1)
         self.create_subscription(Empty, '~/stop', self._stop_callback, 1)
@@ -216,6 +226,10 @@ class AgentNode(Node):
         if self._loop is not None:
             self.get_logger().warn("Agent already running")
             return
+
+        if self._hold_timer is not None:
+            self._hold_timer.cancel()
+            self._hold_timer = None
 
         self._loop = AgentLoop(
             planner=self._planner,
@@ -238,7 +252,12 @@ class AgentNode(Node):
 
         self._loop.stop()
         self._loop = None
-        self.get_logger().info("Agent loop STOPPED")
+        self._execute_motion("stop", "{}")
+        self._hold_timer = self.create_timer(0.05, self._hold_callback)
+        self.get_logger().info("Agent loop STOPPED — holding position")
+
+    def _hold_callback(self):
+        self._execute_motion("stop", "{}")
 
     def _user_input_callback(self, msg: String):
         text = msg.data.strip()
@@ -256,6 +275,7 @@ class AgentNode(Node):
             frame = np.frombuffer(msg.data, dtype=np.uint8).reshape(msg.height, msg.width, -1)
         with self._frame_lock:
             self._latest_frame = frame
+        self._dashboard.update_frame(frame)
 
     def get_camera_frame(self, timeout: float = 5.0) -> np.ndarray | None:
         deadline = time.monotonic() + timeout
@@ -349,6 +369,7 @@ class AgentNode(Node):
         self.get_logger().info("Shutting down agent...")
         if self._loop is not None:
             self._loop.stop()
+        self._listener.stop()
         self._bridge.close()
         super().destroy_node()
 
