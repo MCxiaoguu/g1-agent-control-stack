@@ -22,15 +22,14 @@ def generate_launch_description():
                 'pointcloud.enable': 'true',
                 'base_frame_id': 'd435_link',
                 'publish_tf': 'true',
-                'log_level': 'fatal',
+                'log_level': 'info',
             }.items()
         ),
         Node(
             package='tf2_ros',
             executable='static_transform_publisher',
             name='d435_to_realsense_camera_tf',
-            output='log',
-            arguments=['0', '0', '0', '0', '0', '0', 'd435_link', 'camera_d435_link',
-                        '--ros-args', '--log-level', 'FATAL'],
+            output='screen',
+            arguments=['0', '0', '0', '0', '0', '0', 'd435_link', 'camera_d435_link'],
         ),
     ])

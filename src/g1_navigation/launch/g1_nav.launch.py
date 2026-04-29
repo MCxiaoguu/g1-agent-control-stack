@@ -48,6 +48,8 @@ def generate_launch_description():
         Node(
             package='foxglove_bridge',
             executable='foxglove_bridge',
-            name='foxglove_bridge'
+            name='foxglove_bridge',
+            output='log',
+            arguments=['--ros-args', '--log-level', 'FATAL'],
         ),
     ])

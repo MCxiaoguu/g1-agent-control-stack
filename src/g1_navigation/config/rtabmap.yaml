@@ -7,15 +7,36 @@
     subscribe_rgb: true
     subscribe_depth: true
     subscribe_scan_cloud: true
+    subscribe_odom_info: true
+    odom_sensor_sync: true
     approx_sync: true
     queue_size: 30
+    wait_for_transform: 0.2
     delete_db_on_start: true
     Mem/IncrementalMemory: "true"
     Mem/InitWMWithAllNodes: "true"
+    Mem/NotLinkedNodesKept: "false"
+    Mem/STMSize: "30"
+    Reg/Strategy: "1"
+    RGBD/ProximityMaxGraphDepth: "0"
+    RGBD/ProximityPathMaxNeighbors: "1"
+    RGBD/AngularUpdate: "0.05"
+    RGBD/LinearUpdate: "0.05"
+    RGBD/OptimizeFromGraphEnd: "false"
     Grid/FromDepth: "true"
     Grid/3D: "true"
     Grid/RayTracing: "true"
     Grid/RangeMax: "8.0"
     Grid/CellSize: "0.05"
     Grid/NormalsSegmentation: "true"
-    RGBD/OptimizeFromGraphEnd: "false"
+    Icp/PointToPlane: "true"
+    Icp/Iterations: "10"
+    Icp/VoxelSize: "0.1"
+    Icp/Epsilon: "0.001"
+    Icp/PointToPlaneK: "20"
+    Icp/PointToPlaneRadius: "0"
+    Icp/MaxTranslation: "3"
+    Icp/MaxCorrespondenceDistance: "1.0"
+    Icp/Strategy: "1"
+    Icp/OutlierRatio: "0.7"
+    Icp/CorrespondenceRatio: "0.2"

@@ -7,53 +7,50 @@ import os
 
 
 def generate_launch_description():
-    g1_bringup_share = get_package_share_directory("g1_navigation")
+    g1_nav_share = get_package_share_directory("g1_navigation")
 
     wait_for_camera = ExecuteProcess(
         cmd=[
-            "bash", "-lc",
-            "ros2 topic echo --once /camera/camera/aligned_depth_to_color/image_raw >/dev/null"
+            "bash", "-c",
+            "until ros2 topic info /camera/camera/aligned_depth_to_color/image_raw 2>/dev/null | grep -q 'Type:'; do sleep 1; done"
         ],
         output="log",
     )
 
     wait_for_livox = ExecuteProcess(
         cmd=[
-            "bash", "-lc",
-            "ros2 topic echo --once /livox/lidar >/dev/null"
+            "bash", "-c",
+            "until ros2 topic info /livox/lidar 2>/dev/null | grep -q 'Type:'; do sleep 1; done"
         ],
         output="log",
     )
 
     wait_for_odom = ExecuteProcess(
         cmd=[
-            "bash", "-lc",
-            "ros2 topic echo --once /rtabmap/odom >/dev/null"
+            "bash", "-c",
+            "until ros2 topic info /rtabmap/odom 2>/dev/null | grep -q 'Type:'; do sleep 1; done"
         ],
         output="log",
     )
 
     wait_for_cloud = ExecuteProcess(
         cmd=[
-            "bash", "-lc",
-            "ros2 topic echo --once /cloud_obstacles >/dev/null"
+            "bash", "-c",
+            "until ros2 topic info /cloud_obstacles 2>/dev/null | grep -q 'Type:'; do sleep 1; done"
         ],
         output="log",
     )
 
-    rgbd_odometry = Node(
+    icp_odometry = Node(
         package="rtabmap_odom",
-        executable="rgbd_odometry",
-        name="rgbd_odometry",
-        output="log",
-        arguments=['--ros-args', '--log-level', 'FATAL'],
+        executable="icp_odometry",
+        name="icp_odometry",
+        output="screen",
         parameters=[
-            os.path.join(g1_bringup_share, "config", "rtabmap_odom.yaml")
+            os.path.join(g1_nav_share, "config", "rtabmap_odom.yaml")
         ],
         remappings=[
-            ("rgb/image", "/camera/camera/color/image_raw"),
-            ("depth/image", "/camera/camera/aligned_depth_to_color/image_raw"),
-            ("rgb/camera_info", "/camera/camera/color/camera_info"),
+            ("scan_cloud", "/livox/lidar"),
             ("odom", "/rtabmap/odom"),
         ],
     )
@@ -62,10 +59,9 @@ def generate_launch_description():
         package="rtabmap_slam",
         executable="rtabmap",
         name="rtabmap",
-        output="log",
-        arguments=['--ros-args', '--log-level', 'FATAL'],
+        output="screen",
         parameters=[
-            os.path.join(g1_bringup_share, "config", "rtabmap.yaml")
+            os.path.join(g1_nav_share, "config", "rtabmap.yaml")
         ],
         remappings=[
             ("rgb/image", "/camera/camera/color/image_raw"),
@@ -95,21 +91,23 @@ def generate_launch_description():
     )
 
     return LaunchDescription([
-        wait_for_camera,
-
-        RegisterEventHandler(
-            OnProcessExit(
-                target_action=wait_for_camera,
-                on_exit=[
-                    rgbd_odometry,
-                    wait_for_livox,
-                ],
-            )
-        ),
+        # ICP odometry needs lidar, so wait for that first
+        wait_for_livox,
 
         RegisterEventHandler(
             OnProcessExit(
                 target_action=wait_for_livox,
+                on_exit=[
+                    icp_odometry,
+                    wait_for_camera,
+                ],
+            )
+        ),
+
+        # rtabmap SLAM needs odom + camera
+        RegisterEventHandler(
+            OnProcessExit(
+                target_action=wait_for_camera,
                 on_exit=[
                     wait_for_odom,
                 ],
@@ -121,7 +119,7 @@ def generate_launch_description():
                 target_action=wait_for_odom,
                 on_exit=[
                     rtabmap,
-                    wait_for_cloud
+                    wait_for_cloud,
                 ],
             )
         ),
