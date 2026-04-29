@@ -21,7 +21,8 @@ nav2point:
     pos_kp: 0.8
     yaw_kp: 1.5
     waypoint_tolerance: 0.20
-    goal_tolerance: 0.10
+    goal_tolerance: 0.50
+    goal_yaw_tolerance: 0.7854
     vx_limit: 0.6
     vy_limit: 0.6
     wz_limit: 0.5

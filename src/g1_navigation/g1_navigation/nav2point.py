@@ -13,14 +13,22 @@ def yaw_from_quat(x, y, z, w):
     c = 1.0 - 2.0 * (y * y + z * z)
     return math.atan2(s, c)
 
+def wrap_angle(a):
+    while a > math.pi:
+        a -= 2 * math.pi
+    while a < -math.pi:
+        a += 2 * math.pi
+    return a
+
 class Nav2Point(Node):
     def __init__(self):
         super().__init__('nav2point')
         self.declare_parameter('publish_rate', 50.0)
         self.declare_parameter('pos_kp', 0.8)
         self.declare_parameter('yaw_kp', 1.5)
-        self.declare_parameter('waypoint_tolerance', 0.20)
-        self.declare_parameter('goal_tolerance', 0.10)
+        self.declare_parameter('lookahead', 0.5)
+        self.declare_parameter('goal_tolerance', 0.50)
+        self.declare_parameter('goal_yaw_tolerance', 0.7854)
         self.declare_parameter('frame_id', 'map')
         self.declare_parameter('odom_topic', '/rtabmap/odom')
         self.declare_parameter('joy_topic', '/g1_nav2point/auto_joy')
@@ -33,8 +41,9 @@ class Nav2Point(Node):
         self.rate = self.get_parameter('publish_rate').value
         self.pos_kp = self.get_parameter('pos_kp').value
         self.yaw_kp = self.get_parameter('yaw_kp').value
-        self.wp_tol = self.get_parameter('waypoint_tolerance').value
+        self.lookahead = self.get_parameter('lookahead').value
         self.goal_tol = self.get_parameter('goal_tolerance').value
+        self.goal_yaw_tol = self.get_parameter('goal_yaw_tolerance').value
         self.frame_id = self.get_parameter('frame_id').value
         self.odom_topic = self.get_parameter('odom_topic').value
         self.joy_topic = self.get_parameter('joy_topic').value
@@ -57,12 +66,12 @@ class Nav2Point(Node):
         self.auto_enabled = False
         self.path = []
         self.path_frame = self.frame_id
-        self.idx = 0
         self.x = self.y = self.yaw = 0.0
+        self.goal_yaw = None
+        self.goal_reached = False
 
         self.logged_no_pose = False
         self.logged_no_path = False
-        self.logged_end_path = False
 
     def cb_odom(self, msg: Odometry):
         self.x = float(msg.pose.pose.position.x)
@@ -76,13 +85,43 @@ class Nav2Point(Node):
         self.auto_enabled = msg.data
 
     def cb_path(self, msg: Path):
-        self.path = [(p.pose.position.x, p.pose.position.y) for p in msg.poses]
+        new_path = [(p.pose.position.x, p.pose.position.y) for p in msg.poses]
+        new_goal = new_path[-1] if new_path else None
+        old_goal = self.path[-1] if self.path else None
+        self.path = new_path
         self.path_frame = msg.header.frame_id if msg.header.frame_id else self.frame_id
-        self.idx = 0
+        if new_goal != old_goal:
+            self.goal_reached = False
+        self.goal_yaw = None
+        if msg.poses:
+            q = msg.poses[-1].pose.orientation
+            self.goal_yaw = yaw_from_quat(q.x, q.y, q.z, q.w)
         self.logged_no_path = False
-        self.logged_end_path = False
         if self.path:
             self.publish_goal_marker(self.path[-1][0], self.path[-1][1])
+
+    def _find_target_point(self):
+        if not self.path:
+            return None
+
+        best_idx = 0
+        best_dist = math.hypot(self.path[0][0] - self.x, self.path[0][1] - self.y)
+        for i in range(1, len(self.path)):
+            d = math.hypot(self.path[i][0] - self.x, self.path[i][1] - self.y)
+            if d < best_dist:
+                best_dist = d
+                best_idx = i
+
+        target_idx = best_idx
+        accum = 0.0
+        for i in range(best_idx, len(self.path) - 1):
+            seg = math.hypot(self.path[i+1][0] - self.path[i][0], self.path[i+1][1] - self.path[i][1])
+            accum += seg
+            target_idx = i + 1
+            if accum >= self.lookahead:
+                break
+
+        return self.path[target_idx]
 
     def publish_goal_marker(self, gx, gy):
         m = Marker()
@@ -116,88 +155,64 @@ class Nav2Point(Node):
 
     def loop(self):
         try:
-            if (len(self.path) == 0):
+            if len(self.path) == 0:
                 if not self.logged_no_path:
                     self.get_logger().warn('No path available.')
                     self.logged_no_path = True
                 return
 
-            if not self.have_pose and self.auto_enabled:
+            if not self.have_pose:
                 if not self.logged_no_pose:
                     self.get_logger().warn('No pose available.')
                     self.logged_no_pose = True
                 return
 
-            if (not self.path or len(self.path) == 0) and self.auto_enabled:
-                if not self.logged_no_path:
-                    self.get_logger().warn('No path available.')
-                    self.logged_no_path = True
+            if self.goal_reached:
                 return
-
-            if self.idx >= len(self.path) and self.auto_enabled:
-                if not self.logged_end_path:
-                    self.get_logger().warn('Reached the end of the path.')
-                    self.logged_end_path = True
-                return
-
-            self.logged_no_pose = False
-            self.logged_no_path = False
-            self.logged_end_path = False
-
-            wx, wy = self.path[self.idx]
-            dx = wx - self.x
-            dy = wy - self.y
-            dist_wp = math.hypot(dx, dy)
-
-            if self.idx < len(self.path) - 1 and dist_wp <= self.wp_tol:
-                self.idx += 1
-                wx, wy = self.path[self.idx]
-                dx = wx - self.x
-                dy = wy - self.y
-                dist_wp = math.hypot(dx, dy)
-
-            self.publish_wp_marker(wx, wy)
 
             dist_goal = math.hypot(self.path[-1][0] - self.x, self.path[-1][1] - self.y)
 
-            joy = Joy()
-            joy.header.stamp = self.get_clock().now().to_msg()
-            axes = [0.0] * 8
-            buttons = [0] * 14
+            yaw_close = True
+            if self.goal_yaw is not None:
+                goal_yaw_err = wrap_angle(self.goal_yaw - self.yaw)
+                yaw_close = abs(goal_yaw_err) <= self.goal_yaw_tol
 
-            if dist_goal <= self.goal_tol:
-                joy.axes = axes
-                joy.buttons = buttons
+            if dist_goal <= self.goal_tol and yaw_close:
+                joy = Joy()
+                joy.header.stamp = self.get_clock().now().to_msg()
+                joy.axes = [0.0] * 8
+                joy.buttons = [0] * 14
                 self.pub_joy.publish(joy)
-                self.path = []
+                self.goal_reached = True
+                self.get_logger().info('Goal reached.')
                 return
 
+            target = self._find_target_point()
+            if target is None:
+                return
+
+            wx, wy = target
+            self.publish_wp_marker(wx, wy)
+
+            dx = wx - self.x
+            dy = wy - self.y
             desired_yaw = math.atan2(dy, dx)
-            yaw_err = desired_yaw - self.yaw
-            while yaw_err > math.pi:
-                yaw_err -= 2 * math.pi
-            while yaw_err < -math.pi:
-                yaw_err += 2 * math.pi
-
-            vx_w = max(-self.vx_lim, min(self.vx_lim, self.pos_kp * dx))
-            vy_w = max(-self.vy_lim, min(self.vy_lim, self.pos_kp * dy))
-
-            c = math.cos(-self.yaw)
-            s = math.sin(-self.yaw)
-            vx_b = c * vx_w - s * vy_w
-            vy_b = s * vx_w + c * vy_w
+            yaw_err = wrap_angle(desired_yaw - self.yaw)
 
             wz = max(-self.wz_lim, min(self.wz_lim, self.yaw_kp * yaw_err))
 
-            ax1 = max(-1.0, min(1.0, -vx_b / self.vx_lim))
-            ax0 = max(-1.0, min(1.0, -vy_b / self.vy_lim))
-            ax3 = max(-1.0, min(1.0, -wz / self.wz_lim))
+            yaw_factor = max(0.0, 1.0 - abs(yaw_err) / (math.pi / 2.0))
+            dist = math.hypot(dx, dy)
+            speed = min(self.vx_lim, self.pos_kp * dist) * yaw_factor
 
-            axes[1] = ax1
-            axes[0] = ax0
-            axes[2] = ax3
+            axes = [0.0] * 8
+            buttons = [0] * 14
+            axes[1] = max(-1.0, min(1.0, -speed / self.vx_lim))
+            axes[2] = max(-1.0, min(1.0, -wz / self.wz_lim))
             buttons[8] = 1
 
+            joy = Joy()
+            joy.header.stamp = self.get_clock().now().to_msg()
             joy.axes = axes
             joy.buttons = buttons
             self.pub_joy.publish(joy)
