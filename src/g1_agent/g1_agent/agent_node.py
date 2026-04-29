@@ -349,8 +349,10 @@ class AgentNode(Node):
             request.action = action
             request.parameters_json = parameters_json
             future = client.call_async(request)
-            rclpy.spin_until_future_complete(self, future, timeout_sec=5.0)
-            if future.result() is not None:
+            deadline = time.monotonic() + 5.0
+            while not future.done() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            if future.done() and future.result() is not None:
                 resp = future.result()
                 return (resp.success, resp.message)
             else:
@@ -377,8 +379,10 @@ class AgentNode(Node):
 def main(args=None):
     rclpy.init(args=args)
     node = AgentNode()
+    executor = rclpy.executors.MultiThreadedExecutor()
+    executor.add_node(node)
     try:
-        rclpy.spin(node)
+        executor.spin()
     except KeyboardInterrupt:
         pass
     finally:
