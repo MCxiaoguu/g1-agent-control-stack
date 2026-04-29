@@ -9,7 +9,6 @@ import time
 
 import cv2
 import numpy as np
-import zmq
 from aiohttp import web
 
 logger = logging.getLogger(__name__)
@@ -19,12 +18,9 @@ BROADCAST_INTERVAL = 0.1
 
 
 class DashboardServer:
-    """Subscribes to ZMQ camera feed and serves a live WebSocket dashboard."""
+    """Serves a live WebSocket dashboard with camera frames pushed from the agent."""
 
-    def __init__(self, camera_host="192.168.123.164", camera_port=5555,
-                 dashboard_port=DASHBOARD_PORT, memory=None):
-        self._camera_host = camera_host
-        self._camera_port = camera_port
+    def __init__(self, dashboard_port=DASHBOARD_PORT, memory=None):
         self._dashboard_port = dashboard_port
         self._memory = memory
 
@@ -41,13 +37,19 @@ class DashboardServer:
 
     def start(self) -> None:
         self._running = True
-        threading.Thread(target=self._zmq_camera_thread, daemon=True,
-                         name="dashboard-zmq").start()
         threading.Thread(target=self._server_thread, daemon=True,
                          name="dashboard-http").start()
 
     def stop(self) -> None:
         self._running = False
+
+    def update_frame(self, frame: np.ndarray) -> None:
+        bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
+        _, buf = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 80])
+        b64 = base64.b64encode(buf).decode("utf-8")
+        with self._lock:
+            self._frame_b64 = b64
+            self._frame_ts = time.time()
 
     def update_state(self, motion: str, objective: str | None = None,
                      memory: str | None = None, speech: str | None = None) -> None:
@@ -59,40 +61,6 @@ class DashboardServer:
                 self._memory_text = memory
             if speech is not None:
                 self._speech = speech
-
-    def _zmq_camera_thread(self):
-        ctx = zmq.Context()
-        sock = ctx.socket(zmq.SUB)
-        sock.setsockopt_string(zmq.SUBSCRIBE, "")
-        sock.setsockopt(zmq.RCVHWM, 2)
-        sock.setsockopt(zmq.RCVTIMEO, 200)
-        sock.connect(f"tcp://{self._camera_host}:{self._camera_port}")
-        logger.info("Dashboard ZMQ camera connected to %s:%d",
-                    self._camera_host, self._camera_port)
-
-        while self._running:
-            try:
-                msg = sock.recv_string()
-                data = json.loads(msg)
-                frame_b64 = data.get("images", {}).get("head_camera", "")
-                if frame_b64:
-                    img_bytes = base64.b64decode(frame_b64)
-                    frame = cv2.imdecode(np.frombuffer(img_bytes, np.uint8), cv2.IMREAD_COLOR)
-                    if frame is not None:
-                        rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-                        _, buf = cv2.imencode(".jpg", rgb, [cv2.IMWRITE_JPEG_QUALITY, 80])
-                        frame_b64 = base64.b64encode(buf).decode("utf-8")
-                    with self._lock:
-                        self._frame_b64 = frame_b64
-                        self._frame_ts = time.time()
-            except zmq.Again:
-                continue
-            except Exception:
-                logger.debug("ZMQ camera read error", exc_info=True)
-                time.sleep(0.1)
-
-        sock.close()
-        ctx.term()
 
     def _get_payload(self) -> str:
         with self._lock:
@@ -296,17 +264,13 @@ if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser(description="G1 Agent Dashboard (standalone)")
-    parser.add_argument("--camera-host", default="192.168.123.164")
-    parser.add_argument("--camera-port", type=int, default=5555)
     parser.add_argument("--port", type=int, default=DASHBOARD_PORT)
     args = parser.parse_args()
 
     logging.basicConfig(level=logging.INFO,
                         format="%(asctime)s [%(name)s] %(levelname)s: %(message)s")
 
-    server = DashboardServer(camera_host=args.camera_host,
-                             camera_port=args.camera_port,
-                             dashboard_port=args.port)
+    server = DashboardServer(dashboard_port=args.port)
     server.start()
     print(f"Dashboard running at http://0.0.0.0:{args.port}")
     print("Press Ctrl+C to stop")

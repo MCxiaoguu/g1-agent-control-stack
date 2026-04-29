@@ -7,3 +7,5 @@ agent_node:
     bridge_port: 9876
     camera_topic: "/camera/camera/color/image_raw"
     agent_log_only: true
+    voice_mode: "topic"
+    mic_server_url: "http://192.168.123.100:8089"

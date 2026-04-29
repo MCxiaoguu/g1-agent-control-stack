@@ -1,4 +1,4 @@
-"""Thin ROS 2 wrapper — forwards Describe/Execute to the holosama_bridge over TCP."""
+"""Thin ROS 2 wrapper — forwards Describe/Execute to lerobot_bridge over TCP."""
 
 import json
 import logging
@@ -13,7 +13,7 @@ logger = logging.getLogger(__name__)
 
 
 class BridgeClient:
-    """JSON-over-TCP client to holosama_bridge."""
+    """JSON-over-TCP client to lerobot_bridge."""
 
     def __init__(self, host: str, port: int):
         self._host = host
@@ -67,7 +67,7 @@ class HolosamaControllerNode(Node):
             self._bridge.connect()
             self.get_logger().info(f'Connected to bridge at {host}:{port}')
         except ConnectionRefusedError:
-            self.get_logger().error(f'Bridge not running at {host}:{port} — start holosama_bridge.py first')
+            self.get_logger().error(f'Bridge not running at {host}:{port} — start lerobot_bridge.py first')
 
         self.create_service(Describe, '~/describe', self._describe_callback)
         self.create_service(ExecuteMotion, '~/execute', self._execute_callback)

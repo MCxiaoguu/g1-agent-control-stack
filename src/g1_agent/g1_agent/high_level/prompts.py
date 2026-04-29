@@ -135,9 +135,10 @@ def audio_part(audio_bytes: bytes) -> types.Part:
 
 
 def image_part(frame: np.ndarray) -> types.Part:
+    """Encode an RGB frame as JPEG for Gemini. Input must be RGB."""
     resized = cv2.resize(frame, (512, 384))
-    rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
-    _, jpeg_bytes = cv2.imencode(".jpg", rgb, [cv2.IMWRITE_JPEG_QUALITY, 75])
+    bgr = cv2.cvtColor(resized, cv2.COLOR_RGB2BGR)
+    _, jpeg_bytes = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 75])
     return types.Part.from_bytes(data=jpeg_bytes.tobytes(), mime_type="image/jpeg")
 
 
