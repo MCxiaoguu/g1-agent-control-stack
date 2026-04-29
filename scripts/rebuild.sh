@@ -1,11 +1,11 @@
 #!/bin/bash
 # Rebuild all agent packages inside the docker container.
-# Usage: docker exec ros2-humble-dev bash /ros2_ws/agent_design/scripts/rebuild.sh
+# Usage: docker exec ros2-humble-dev bash /ros2_ws/g1-agent/scripts/rebuild.sh
 
 set -e
 export PATH=/usr/bin:/usr/local/bin:$PATH
 source /opt/ros/humble/setup.bash
-cd /ros2_ws/agent_design
+cd /ros2_ws/g1-agent
 
 # msgs need non-symlink build (cmake)
 colcon build --packages-select g1_agent_msgs --cmake-args -DPython3_EXECUTABLE=/usr/bin/python3
