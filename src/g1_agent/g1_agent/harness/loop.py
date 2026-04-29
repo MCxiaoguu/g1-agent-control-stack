@@ -225,7 +225,6 @@ class AgentLoop:
             return
 
         if result.get("done"): #subtask status=done
-            self._executor.stop()
             self._memory.update("subtask_finish", "done")
             self._memory.update("status", "idle")
             self._replan_now.set()
