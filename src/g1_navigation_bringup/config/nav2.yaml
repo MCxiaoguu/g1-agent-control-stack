@@ -82,7 +82,7 @@ local_costmap:
         enabled: true
         observation_sources: cloud
         cloud:
-          topic: /livox/lidar_odom
+          topic: /livox/lidar
           clearing: true
           marking: true
           data_type: "PointCloud2"

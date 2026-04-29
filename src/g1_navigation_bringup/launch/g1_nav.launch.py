@@ -48,15 +48,26 @@ def generate_launch_description():
     #     )
     # )
 
+    # Nav2point (Dijkstra planner + path follower)
+    nav2point_launch = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(
+            os.path.join(
+                get_package_share_directory("g1_nav2point"),
+                "launch", "nav2point.launch.py"
+            )
+        )
+    )
+
     return LaunchDescription([
         robot_state,
         realsense_d435i_launch,
         livox_mid360_launch,
         rtabmap_launch,
-        nav2_launch,
+        # nav2_launch,
         Node(
             package='foxglove_bridge',
             executable='foxglove_bridge',
             name='foxglove_bridge'
-        )
+        ),
+        nav2point_launch,
     ])
