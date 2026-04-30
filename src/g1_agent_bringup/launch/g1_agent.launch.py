@@ -30,18 +30,18 @@ def generate_launch_description():
         )
     )
 
-    # agent_launch = IncludeLaunchDescription(
-    #     XMLLaunchDescriptionSource(
-    #         os.path.join(
-    #             get_package_share_directory("g1_agent_brain"),
-    #             "launch", "agent.launch.xml"
-    #         )
-    #     )
-    # )
+    agent_launch = IncludeLaunchDescription(
+        XMLLaunchDescriptionSource(
+            os.path.join(
+                get_package_share_directory("g1_agent_brain"),
+                "launch", "agent.launch.xml"
+            )
+        )
+    )
 
     return LaunchDescription([
         agent_log_only_arg,
         nav_launch,
         motion_launch,
-        # agent_launch,
+        agent_launch,
     ])
