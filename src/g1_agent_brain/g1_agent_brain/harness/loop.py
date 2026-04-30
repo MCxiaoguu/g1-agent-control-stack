@@ -26,7 +26,7 @@ from g1_agent_brain.high_level.planner import HighLevelPlanner
 from g1_agent_brain.high_level.task import PlanResult, Subtask
 from g1_agent_brain.low_level.executor import ActionExecutor
 from g1_agent_brain.low_level.low_level_agent import LowLevelAgent
-from g1_agent_brain.logger import DashboardServer
+from dashboard.server import DashboardServer
 
 logger = logging.getLogger(__name__)
 

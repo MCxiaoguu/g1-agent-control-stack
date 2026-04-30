@@ -374,6 +374,8 @@ class Memory:
         if result.speech and result.speech.strip():
             self.update("conversation", {"role": "model", "text": result.speech})
         if result.subtask is not None:
+            # TODO: accept a list of subtasks from planner and auto-advance
+            #  through the pool instead of replacing with a single subtask.
             self.preempt_active_subtask()
             self.update("plan", [result.subtask])
             self.update("subtask_start", None)

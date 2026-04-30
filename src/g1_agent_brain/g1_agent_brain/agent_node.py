@@ -23,8 +23,9 @@ import rclpy
 import tf2_ros
 from rclpy.node import Node
 from rclpy.qos import QoSProfile
+from geometry_msgs.msg import Vector3Stamped
 from sensor_msgs.msg import Image
-from std_msgs.msg import Empty, String
+from std_msgs.msg import Empty, Header, String
 
 from g1_agent_msgs.srv import Describe, ExecuteMotion, ProjectPixel
 
@@ -35,7 +36,7 @@ from g1_agent_brain.low_level.low_level_agent import LowLevelAgent
 from g1_agent_brain.low_level.monitor import Monitor
 from g1_agent_brain.harness.loop import AgentLoop
 from g1_agent_brain.harness.voice import RemoteVoiceListener, VoiceListener, _encode_wav_from_pcm16
-from g1_agent_brain.logger import DashboardServer
+from dashboard.server import DashboardServer
 from g1_agent_brain.perception.slam_detection_loop import SlamDetectionLoop
 from g1_agent_brain.perception.visual_embedder import VisualEmbedder
 
@@ -184,6 +185,7 @@ class AgentNode(Node):
 
         self._dashboard = DashboardServer(
             memory=self._memory,
+            command_callback=self._dashboard_command,
         )
         self._dashboard.start()
         self.get_logger().info("Dashboard at http://0.0.0.0:8080")
@@ -235,10 +237,34 @@ class AgentNode(Node):
         self._loop: AgentLoop | None = None
         self._hold_timer: rclpy.timer.Timer | None = None
 
+        self._click_pub = self.create_publisher(
+            Vector3Stamped, '/pixel_to_pose/command', 10)
+
         self.create_subscription(Empty, '~/start', self._start_callback, 1)
         self.create_subscription(Empty, '~/stop', self._stop_callback, 1)
 
         self.get_logger().info("Agent node ready — publish to ~/start to begin")
+
+    def _dashboard_command(self, cmd: str, text: str) -> None:
+        if cmd == "start":
+            self._start_callback(Empty())
+        elif cmd == "stop":
+            self._stop_callback(Empty())
+        elif cmd == "user_input" and text.strip():
+            self._listener.inject_text(text.strip())
+            self.get_logger().info("Dashboard user input: %s" % text.strip())
+        elif cmd == "click":
+            data = json.loads(text)
+            msg = Vector3Stamped()
+            msg.header = Header(stamp=self.get_clock().now().to_msg())
+            msg.vector.x = float(data["u"])
+            msg.vector.y = float(data["v"])
+            msg.vector.z = float(data["angle_deg"])
+            self._click_pub.publish(msg)
+            self.get_logger().info(
+                "Dashboard click: pixel=(%d,%d) angle=%.0f°"
+                % (data["u"], data["v"], data["angle_deg"])
+            )
 
     def _start_callback(self, msg: Empty):
         if self._loop is not None:
@@ -280,6 +306,7 @@ class AgentNode(Node):
             replan_interval=self._replan_interval,
         )
         self._loop.run()
+        self._dashboard.set_agent_running(True)
         self.get_logger().info("Agent loop STARTED")
 
     def _stop_callback(self, msg: Empty):
@@ -289,6 +316,7 @@ class AgentNode(Node):
 
         self._loop.stop()
         self._loop = None
+        self._dashboard.set_agent_running(False)
         self._execute_motion("stop", "{}")
         self._hold_timer = self.create_timer(0.05, self._hold_callback)
         self.get_logger().info("Agent loop STOPPED — holding position")
