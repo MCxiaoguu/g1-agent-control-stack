@@ -8,6 +8,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "srv/Describe.srv"
   "srv/ExecuteMotion.srv"
   "srv/GetObjects.srv"
+  "srv/PixelToPose.srv"
 )
 
 ament_export_dependencies(rosidl_default_runtime)
