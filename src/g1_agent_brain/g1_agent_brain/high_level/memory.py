@@ -85,8 +85,11 @@ class SlamMemoryStore:
         """
         with self._lock:
             match = self._find_embedding_match(embedding)
+            if match is None and label in self._entries:
+                match = self._entries[label]
+
             if match is not None:
-                if len(label) > len(match.label):
+                if len(label) > len(match.label) and label != match.label:
                     del self._entries[match.label]
                     match.label = label
                     self._entries[label] = match
