@@ -72,26 +72,20 @@ class SlamMemoryStore:
         pin: bool = False,
     ) -> None:
         """Insert or update an entry. pin=True promotes to current_interest."""
+        # TODO: dedup relies on the detection prompt instructing the LLM to
+        # reuse known labels. If duplicates still slip through, add fuzzy
+        # matching here (e.g. embedding similarity or LLM-based merge).
         with self._lock:
-            if label in self._entries:
-                entry = self._entries[label]
-                entry.x = x
-                entry.y = y
-                entry.z = z
-                entry.description = description
-                if pin and entry.tier != "current_interest":
-                    self._promote_to_interest(entry)
+            tier: Literal["current_interest", "detail", "coarse"] = (
+                "current_interest" if pin else "detail"
+            )
+            entry = SlamEntry(label=label, x=x, y=y, z=z,
+                              description=description, tier=tier)
+            if pin:
+                self._make_room_in("current_interest")
             else:
-                tier: Literal["current_interest", "detail", "coarse"] = (
-                    "current_interest" if pin else "detail"
-                )
-                entry = SlamEntry(label=label, x=x, y=y, z=z,
-                                  description=description, tier=tier)
-                if pin:
-                    self._make_room_in("current_interest")
-                else:
-                    self._make_room_in("detail")
-                self._entries[label] = entry
+                self._make_room_in("detail")
+            self._entries[label] = entry
 
     def unpin(self, label: str) -> None:
         """Demote a current_interest entry to detail. Called on subtask change."""
