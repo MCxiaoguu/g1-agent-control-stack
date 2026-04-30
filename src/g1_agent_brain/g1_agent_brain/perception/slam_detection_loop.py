@@ -1,8 +1,9 @@
 """Async SLAM detection loop.
 
 Continuously calls Gemini Robotics to detect objects in the camera frame,
-resolves 2D pixel points to 3D world-frame coords via the pixel_to_pose
-ROS service, and upserts results into SlamMemoryStore.
+resolves 2D pixel points to 3D map-frame coords via the pixel_to_pose
+ROS node (publish to /pixel_to_pose/command, receive Marker response),
+and upserts results into SlamMemoryStore.
 
 API reference: https://ai.google.dev/gemini-api/docs/robotics-overview
 Pointing to objects: https://ai.google.dev/gemini-api/docs/robotics-overview#pointing-to-objects

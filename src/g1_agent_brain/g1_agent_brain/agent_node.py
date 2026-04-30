@@ -20,8 +20,11 @@ import cv2
 import numpy as np
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import QoSProfile, qos_profile_sensor_data
 from sensor_msgs.msg import Image
 from std_msgs.msg import Empty, String
+from geometry_msgs.msg import Vector3Stamped
+from visualization_msgs.msg import Marker
 
 from g1_agent_msgs.srv import Describe, ExecuteMotion
 
@@ -185,6 +188,18 @@ class AgentNode(Node):
         self.create_subscription(Image, camera_topic, self._image_callback, 1)
         self.get_logger().info("Subscribed to camera: %s" % camera_topic)
 
+        # pixel_to_pose: publish pixel coords, receive map-frame pose via marker topic
+        self._pixel_to_pose_pub = self.create_publisher(
+            Vector3Stamped, '/pixel_to_pose/command', QoSProfile(depth=1)
+        )
+        self._pixel_to_pose_result: Marker | None = None
+        self._pixel_to_pose_lock = threading.Lock()
+        self._pixel_to_pose_event = threading.Event()
+        self.create_subscription(
+            Marker, '/pixel_to_pose/marker', self._pixel_to_pose_marker_callback,
+            QoSProfile(depth=1)
+        )
+
         self._backend_clients: dict[str, rclpy.client.Client] = {}
         available_actions = self._discover_backends()
 
@@ -238,7 +253,7 @@ class AgentNode(Node):
             memory=self._memory,
             pixel_to_pose_fn=self.pixel_to_pose,
             get_camera_frame_fn=self.get_camera_frame,
-            gemini_api_key=os.environ.get("GEMINI_API_KEY", ""),
+            gemini_api_key=os.environ.get("GEMINI_API_KEY"),
         )
 
         self._loop = AgentLoop(
@@ -370,14 +385,45 @@ class AgentNode(Node):
                 logger.warning("No response from backend %s", name)
         return (False, "No available backend")
 
-    def pixel_to_pose(self, px: int, py: int) -> dict:
-        """Convert a 2D pixel point to a 3D pose in the SLAM map frame.
+    def _pixel_to_pose_marker_callback(self, msg: Marker):
+        if msg.action == Marker.DELETE:
+            return
+        with self._pixel_to_pose_lock:
+            self._pixel_to_pose_result = msg
+        self._pixel_to_pose_event.set()
 
-        TODO: confirm service name pixel_to_pose — requires double check.
-        TODO: implement ROS 2 service call to pixel_to_pose service.
-        Returns {x, y, z} in the map frame.
+    def pixel_to_pose(self, px: int, py: int, timeout: float = 1.0) -> dict:
+        """Publish pixel coords to pixel_to_pose node and wait for map-frame result.
+
+        pixel_to_pose node subscribes to /pixel_to_pose/command (Vector3Stamped:
+        x=px, y=py, z=angle_deg) and publishes a Marker to /pixel_to_pose/marker
+        with the 3D map-frame pose. Returns {x, y, z} in the map frame.
         """
-        return {"x": 0.0, "y": 0.0, "z": 0.0}
+        self._pixel_to_pose_event.clear()
+        with self._pixel_to_pose_lock:
+            self._pixel_to_pose_result = None
+
+        cmd = Vector3Stamped()
+        cmd.header.stamp = self.get_clock().now().to_msg()
+        cmd.vector.x = float(px)
+        cmd.vector.y = float(py)
+        cmd.vector.z = 0.0  # angle_deg — 0 for frontal facing
+        self._pixel_to_pose_pub.publish(cmd)
+
+        if not self._pixel_to_pose_event.wait(timeout=timeout):
+            logger.warning("pixel_to_pose timeout for pixel (%d, %d)", px, py)
+            return {"x": 0.0, "y": 0.0, "z": 0.0}
+
+        with self._pixel_to_pose_lock:
+            marker = self._pixel_to_pose_result
+        if marker is None:
+            return {"x": 0.0, "y": 0.0, "z": 0.0}
+
+        return {
+            "x": marker.pose.position.x,
+            "y": marker.pose.position.y,
+            "z": marker.pose.position.z,
+        }
 
     def speak(self, text: str) -> float:
         try:

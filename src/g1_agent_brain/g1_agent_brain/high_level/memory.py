@@ -29,7 +29,7 @@ class SlamSnapshot:
 @dataclass
 class SlamEntry:
     label: str          # primary key, e.g. "lab room door"
-    x: float            # 3D map-frame coordinate (from pixel_to_pose ROS service)
+    x: float            # 3D map-frame coordinate (from pixel_to_pose ROS node)
     y: float
     z: float
     description: str    # visual detail + user context fused at detection time
