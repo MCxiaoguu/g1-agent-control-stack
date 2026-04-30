@@ -45,7 +45,7 @@ class AgentLoop:
         listener,
         memory: Memory,
         dashboard: DashboardServer,
-        slam_detection=None,
+        slam_detection,
         replan_interval: float = 5.0,
         voice_poll_interval: float = 0.1,
     ):
