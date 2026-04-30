@@ -2,7 +2,7 @@
 
 Continuously calls Gemini Robotics to detect objects in the camera frame,
 resolves 2D pixel points to 3D map-frame coords via the pixel_to_pose
-ROS service (g1_navigation/srv/PixelToPose, called with has_angle=False),
+ROS service (/pixel_to_pose/project_pixel, g1_agent_msgs/srv/ProjectPixel, has_angle=False),
 and upserts results into SlamMemoryStore.
 
 API reference: https://ai.google.dev/gemini-api/docs/robotics-overview
