@@ -393,12 +393,12 @@ class AgentNode(Node):
         while not future.done() and time.monotonic() < deadline:
             time.sleep(0.005)
         if not future.done() or future.result() is None:
-            logger.warning("pixel_to_pose timeout for pixel (%d, %d)", px, py)
-            return {"x": 0.0, "y": 0.0, "z": 0.0}
+            logger.warning("pixel_to_pose timed out for pixel (%d, %d)", px, py)
+            raise TimeoutError
         resp = future.result()
         if not resp.success:
-            logger.warning("pixel_to_pose failed: %s", resp.message)
-            return {"x": 0.0, "y": 0.0, "z": 0.0}
+            logger.warning("pixel_to_pose failed for pixel (%d, %d): %s", px, py, resp.message)
+            raise RuntimeError
         return {
             "x": resp.point.point.x,
             "y": resp.point.point.y,

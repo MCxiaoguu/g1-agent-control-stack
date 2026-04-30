@@ -349,6 +349,11 @@ class Memory:
             return True
         return False
 
+    def notify_slam_store_updated(self) -> None:
+        """Flush MEMORY.md after an external change to slam_store (e.g. detection loop upsert)."""
+        if self._io:
+            self._io.save_part(self, "slam_store")
+
     def record_user_input(self, text: str) -> None:
         self.update("conversation", {"role": "user", "text": text})
 

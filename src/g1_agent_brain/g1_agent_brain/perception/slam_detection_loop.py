@@ -145,20 +145,21 @@ class SlamDetectionLoop:
             try:
                 pose = self._pixel_to_pose(px, py)
             except Exception:
-                logger.warning("pixel_to_pose failed for %s at (%d,%d)", label, px, py)
                 continue
 
             # x, y, z are in the SLAM map frame (returned by pixel_to_pose service)
             self._store.upsert(
                 label=label,
-                x=pose.get("x", 0.0),
-                y=pose.get("y", 0.0),
-                z=pose.get("z", 0.0),
+                x=pose["x"],
+                y=pose["y"],
+                z=pose["z"],
                 description=label,
                 pin=pin,
             )
             logger.debug("Upserted '%s' pin=%s at (%.2f, %.2f, %.2f)",
-                         label, pin, pose.get("x", 0), pose.get("y", 0), pose.get("z", 0))
+                         label, pin, pose["x"], pose["y"], pose["z"])
+
+        self._memory.notify_slam_store_updated()
 
     def _parse_response(self, text: str) -> list[dict]:
         if not text:
