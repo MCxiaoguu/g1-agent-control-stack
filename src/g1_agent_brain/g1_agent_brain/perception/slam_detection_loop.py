@@ -36,11 +36,6 @@ Get all objects visible in this image. For each object, return a point at its ce
 Context — current objective: {objective}
 Active subtask: {subtask}
 
-Already known objects:
-{known_objects}
-If you see an object that matches one already known, reuse its EXACT label.
-Only create a new label when the object is genuinely new.
-
 Use the context to generate rich, specific labels. For example:
 - If the user mentioned "lab room", label the door "lab room door" not just "door"
 - If the subtask is "pick up the ball", mark that ball with pin=true
@@ -116,15 +111,7 @@ class SlamDetectionLoop:
         active = self._memory.get("active_subtask")
         subtask_text = active.description if active else "none"
 
-        known = self._store.get_known_objects_for_prompt()
-        if known:
-            known_text = json.dumps(known)
-        else:
-            known_text = "(none yet)"
-
-        prompt = _DETECTION_PROMPT.format(
-            objective=objective, subtask=subtask_text, known_objects=known_text,
-        )
+        prompt = _DETECTION_PROMPT.format(objective=objective, subtask=subtask_text)
 
         h, w = frame.shape[:2]
         resized = cv2.resize(frame, (512, 384))
