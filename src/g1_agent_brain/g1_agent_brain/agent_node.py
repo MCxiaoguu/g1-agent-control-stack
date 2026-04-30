@@ -20,10 +20,13 @@ import cv2
 import numpy as np
 import rclpy
 from rclpy.node import Node
+from rclpy.qos import QoSProfile
 from sensor_msgs.msg import Image
 from std_msgs.msg import Empty, String
 
-from g1_agent_msgs.srv import Describe, ExecuteMotion, PixelToPose
+# TODO: import PixelToPose service type once the pixel_to_pose service PR is merged
+# from g1_navigation.srv import PixelToPose  (or whatever the srv package ends up being)
+from g1_agent_msgs.srv import Describe, ExecuteMotion
 
 from g1_agent_brain.high_level.memory import Memory, MemoryIO, SlamMemoryStore
 from g1_agent_brain.high_level.planner import HighLevelPlanner
@@ -185,7 +188,8 @@ class AgentNode(Node):
         self.create_subscription(Image, camera_topic, self._image_callback, 1)
         self.get_logger().info("Subscribed to camera: %s" % camera_topic)
 
-        self._pixel_to_pose_client = self.create_client(PixelToPose, '/pixel_to_pose')
+        # TODO: create service client once pixel_to_pose service PR is merged
+        # self._pixel_to_pose_client = self.create_client(PixelToPose, '/pixel_to_pose')
 
         self._backend_clients: dict[str, rclpy.client.Client] = {}
         available_actions = self._discover_backends()
@@ -375,32 +379,13 @@ class AgentNode(Node):
     def pixel_to_pose(self, px: int, py: int, timeout: float = 1.0) -> dict:
         """Call the pixel_to_pose ROS service to get a 3D map-frame coordinate.
 
-        Service: /pixel_to_pose (g1_agent_msgs/srv/PixelToPose)
-        Returns {x, y, z} in the map frame, or (0, 0, 0) on failure.
+        TODO: implement once pixel_to_pose service PR is merged.
+          - Create service client in __init__ (see TODO comment there)
+          - Build request with pixel coords, call async, wait for response
+          - Return {"x": resp.x, "y": resp.y, "z": resp.z}
+        Returns {x, y, z} in the SLAM map frame.
         """
-        if not self._pixel_to_pose_client.service_is_ready():
-            logger.warning("pixel_to_pose service not ready for pixel (%d, %d)", px, py)
-            return {"x": 0.0, "y": 0.0, "z": 0.0}
-
-        request = PixelToPose.Request()
-        request.pixel_x = px
-        request.pixel_y = py
-
-        future = self._pixel_to_pose_client.call_async(request)
-        deadline = time.monotonic() + timeout
-        while not future.done() and time.monotonic() < deadline:
-            time.sleep(0.01)
-
-        if not future.done() or future.result() is None:
-            logger.warning("pixel_to_pose timeout for pixel (%d, %d)", px, py)
-            return {"x": 0.0, "y": 0.0, "z": 0.0}
-
-        resp = future.result()
-        if not resp.success:
-            logger.warning("pixel_to_pose failed for pixel (%d, %d)", px, py)
-            return {"x": 0.0, "y": 0.0, "z": 0.0}
-
-        return {"x": resp.x, "y": resp.y, "z": resp.z}
+        return {"x": 0.0, "y": 0.0, "z": 0.0}
 
     def speak(self, text: str) -> float:
         try:
