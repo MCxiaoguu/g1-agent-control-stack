@@ -10,3 +10,5 @@ agent_node:
     voice_mode: "topic"
     mic_server_url: "http://192.168.123.100:8089"
     memory_root: "/ros2_ws/g1-agent/artifacts/memory"
+    dinov2_model_path: "/ros2_ws/g1-agent/models/dinov2_small.onnx"
+    dinov2_use_cuda: false
