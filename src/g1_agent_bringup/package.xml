@@ -8,7 +8,7 @@
   <license>TODO: License declaration</license>
 
   <exec_depend>g1_navigation</exec_depend>
-  <exec_depend>g1_motion_primitives</exec_depend>
+  <exec_depend>g1_motion_modes</exec_depend>
   <exec_depend>g1_agent_brain</exec_depend>
 
   <test_depend>ament_copyright</test_depend>

@@ -1,0 +1,9 @@
+int32 u
+int32 v
+float64 angle_deg
+bool has_angle
+---
+bool success
+string message
+geometry_msgs/PoseStamped pose
+geometry_msgs/PointStamped point

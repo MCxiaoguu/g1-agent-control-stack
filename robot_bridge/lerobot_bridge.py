@@ -11,10 +11,12 @@ Protocol: one JSON object per line (newline-delimited).
 
 Commands:
   ping                           -> {"ok": true}
-  describe                       -> {name, description, actions, ...}
-  execute   {action, params}     -> {ok, error}
-  locomotion {lx, ly, rx, ry}   -> {ok, error}
-  speak     {text}               -> {ok, duration}
+  motion  {key: value, ...}      -> {ok, error}
+  speak   {text}                 -> {ok, duration}
+
+The motion command accepts any subset of robot action keys.
+Unspecified keys default to their current observed value (joints)
+or zero (locomotion remote signals).
 
 Usage:
     conda activate g1-agent
@@ -43,15 +45,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("bridge")
 
-DEFAULT_SPEED = 0.3
-DEFAULT_ROTATE_SPEED = 0.4
-
-NAMED_ACTIONS = {
-    "walk": "Walk forward continuously at moderate speed",
-    "rotate_left": "Rotate in place to the left",
-    "rotate_right": "Rotate in place to the right",
-    "stop": "Stop all movement and hold position",
-}
+REMOTE_KEYS = {"remote.lx", "remote.ly", "remote.rx", "remote.ry"}
 
 
 class RobotBridge:
@@ -86,7 +80,7 @@ class RobotBridge:
         )
         self._robot = UnitreeG1(cfg)
         self._robot.connect()
-        self.send_locomotion_command(0.0, 0.0, 0.0, 0.0)
+        self.send_motion_command({})
         logger.info("Lerobot UnitreeG1 connected (%s)", self._loco_controller)
 
         self._audio_client = AudioClient()
@@ -108,44 +102,23 @@ class RobotBridge:
         self._connected = False
         logger.info("Robot disconnected")
 
-    # --- locomotion ---
-
-    def send_locomotion_command(self, lx: float, ly: float, rx: float, ry: float) -> None:
+    def send_motion_command(self, action_dict: dict) -> None:
         obs = self._robot.get_observation()
         action = {}
         for k in self._robot.action_features.keys():
-            if k in obs and np.isscalar(obs[k]):
+            if k in REMOTE_KEYS:
+                action[k] = 0.0
+            elif k in obs and np.isscalar(obs[k]):
                 action[k] = float(obs[k])
             else:
                 action[k] = 0.0
-        action["remote.lx"] = lx
-        action["remote.ly"] = ly
-        action["remote.rx"] = rx
-        action["remote.ry"] = ry
+        for k, v in action_dict.items():
+            prefixed = k if k.startswith("remote.") or "." in k else f"remote.{k}"
+            if prefixed in action:
+                action[prefixed] = float(v)
+            elif k in action:
+                action[k] = float(v)
         self._robot.send_action(action)
-
-    def execute_named_action(self, action: str, params: dict) -> tuple[bool, str]:
-        if not self._connected:
-            return False, "Not connected"
-        if action not in NAMED_ACTIONS:
-            return False, f"Unknown action: {action}"
-
-        try:
-            speed = params.get("speed", DEFAULT_SPEED)
-            rotate_speed = params.get("rotate_speed", DEFAULT_ROTATE_SPEED)
-
-            if action == "walk":
-                self.send_locomotion_command(0.0, speed, 0.0, 0.0)
-            elif action == "rotate_left":
-                self.send_locomotion_command(0.0, 0.0, -rotate_speed, 0.0)
-            elif action == "rotate_right":
-                self.send_locomotion_command(0.0, 0.0, rotate_speed, 0.0)
-            elif action == "stop":
-                self.send_locomotion_command(0.0, 0.0, 0.0, 0.0)
-
-            return True, ""
-        except Exception as e:
-            return False, str(e)
 
     # --- TTS ---
 
@@ -228,28 +201,10 @@ def dispatch(req: dict, bridge: RobotBridge) -> dict:
     if cmd == "ping":
         return {"ok": True}
 
-    elif cmd == "describe":
-        return {
-            "ok": True,
-            "name": "lerobot_controller",
-            "description": "Lerobot robot controller.",
-            "actions": list(NAMED_ACTIONS.keys()),
-            "action_descriptions": list(NAMED_ACTIONS.values()),
-        }
-
-    elif cmd == "execute":
-        action = req.get("action", "")
-        params = req.get("params", {})
-        ok, msg = bridge.execute_named_action(action, params)
-        return {"ok": ok, "error": msg}
-
-    elif cmd == "locomotion":
+    elif cmd == "motion":
         try:
-            lx = float(req.get("lx", 0.0))
-            ly = float(req.get("ly", 0.0))
-            rx = float(req.get("rx", 0.0))
-            ry = float(req.get("ry", 0.0))
-            bridge.send_locomotion_command(lx, ly, rx, ry)
+            action_dict = {k: v for k, v in req.items() if k != "cmd"}
+            bridge.send_motion_command(action_dict)
             return {"ok": True}
         except Exception as e:
             return {"ok": False, "error": str(e)}
@@ -291,7 +246,7 @@ def main():
             threading.Thread(target=handle_client, args=(conn, bridge), daemon=True).start()
     except KeyboardInterrupt:
         logger.info("Ctrl+C received — stopping robot and holding position")
-        bridge.send_locomotion_command(0.0, 0.0, 0.0, 0.0)
+        bridge.send_motion_command({})
 
         try:
             input("\nRobot holding. Press ENTER to disconnect (WARNING: robot will collapse)...")

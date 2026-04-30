@@ -24,8 +24,8 @@ def generate_launch_description():
     motion_launch = IncludeLaunchDescription(
         XMLLaunchDescriptionSource(
             os.path.join(
-                get_package_share_directory("g1_motion_primitives"),
-                "launch", "motion.launch.xml"
+                get_package_share_directory("g1_motion_modes"),
+                "launch", "motion_modes.launch.xml"
             )
         )
     )
