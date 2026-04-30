@@ -10,6 +10,7 @@ Send user commands:
 
 import json
 import logging
+import math
 import os
 import socket
 import sys
@@ -19,13 +20,15 @@ import time
 import cv2
 import numpy as np
 import rclpy
+import tf2_ros
 from rclpy.node import Node
+from rclpy.qos import QoSProfile
 from sensor_msgs.msg import Image
 from std_msgs.msg import Empty, String
 
-from g1_agent_msgs.srv import Describe, ExecuteMotion
+from g1_agent_msgs.srv import Describe, ExecuteMotion, ProjectPixel
 
-from g1_agent_brain.high_level.memory import Memory, MemoryIO
+from g1_agent_brain.high_level.memory import Memory, MemoryIO, SlamMemoryStore, SlamSnapshot
 from g1_agent_brain.high_level.planner import HighLevelPlanner
 from g1_agent_brain.low_level.executor import ActionExecutor
 from g1_agent_brain.low_level.low_level_agent import LowLevelAgent
@@ -33,6 +36,7 @@ from g1_agent_brain.low_level.monitor import Monitor
 from g1_agent_brain.harness.loop import AgentLoop
 from g1_agent_brain.harness.voice import RemoteVoiceListener, VoiceListener, _encode_wav_from_pcm16
 from g1_agent_brain.logger import DashboardServer
+from g1_agent_brain.perception.slam_detection_loop import SlamDetectionLoop
 
 logger = logging.getLogger(__name__)
 
@@ -123,6 +127,7 @@ class AgentNode(Node):
         self.declare_parameter('agent_log_only', False)
         self.declare_parameter('voice_mode', 'topic')
         self.declare_parameter('mic_server_url', 'http://192.168.123.100:8089')
+        self.declare_parameter('memory_root', '/ros2_ws/g1-agent/artifacts/memory')
 
         model = self.get_parameter('model').get_parameter_value().string_value
         replan_interval = self.get_parameter('replan_interval').get_parameter_value().double_value
@@ -133,6 +138,7 @@ class AgentNode(Node):
         agent_log_only = self.get_parameter('agent_log_only').get_parameter_value().bool_value
         voice_mode = self.get_parameter('voice_mode').get_parameter_value().string_value
         mic_server_url = self.get_parameter('mic_server_url').get_parameter_value().string_value
+        memory_root = self.get_parameter('memory_root').get_parameter_value().string_value
 
         logging.basicConfig(
             level=getattr(logging, log_level),
@@ -169,8 +175,9 @@ class AgentNode(Node):
                 f"Bridge not running at {bridge_host}:{bridge_port} — start lerobot_bridge.py first"
             )
 
-        self._memory_io = MemoryIO(root="artifacts/memory")
-        self._memory = Memory(io=self._memory_io)
+        self._memory_io = MemoryIO(root=memory_root)
+        self._slam_store = SlamMemoryStore()
+        self._memory = Memory(io=self._memory_io, slam_store=self._slam_store)
 
         self._dashboard = DashboardServer(
             memory=self._memory,
@@ -182,6 +189,14 @@ class AgentNode(Node):
         self._frame_lock = threading.Lock()
         self.create_subscription(Image, camera_topic, self._image_callback, 1)
         self.get_logger().info("Subscribed to camera: %s" % camera_topic)
+
+        self._pixel_to_pose_client = self.create_client(
+            ProjectPixel, "/pixel_to_pose/project_pixel"
+        )
+
+        self._tf_buffer = tf2_ros.Buffer()
+        self._tf_listener = tf2_ros.TransformListener(self._tf_buffer, self)
+        self.create_timer(1.0, self._update_robot_pose)
 
         self._backend_clients: dict[str, rclpy.client.Client] = {}
         available_actions = self._discover_backends()
@@ -231,6 +246,14 @@ class AgentNode(Node):
             self._hold_timer.cancel()
             self._hold_timer = None
 
+        slam_detection = SlamDetectionLoop(
+            store=self._slam_store,
+            memory=self._memory,
+            pixel_to_pose_fn=self.pixel_to_pose,
+            get_camera_frame_fn=self.get_camera_frame,
+            gemini_api_key=os.environ.get("GEMINI_API_KEY"),
+        )
+
         self._loop = AgentLoop(
             planner=self._planner,
             low_level=self._low_level,
@@ -240,6 +263,7 @@ class AgentNode(Node):
             listener=self._listener,
             memory=self._memory,
             dashboard=self._dashboard,
+            slam_detection=slam_detection,
             replan_interval=self._replan_interval,
         )
         self._loop.run()
@@ -358,6 +382,47 @@ class AgentNode(Node):
             else:
                 logger.warning("No response from backend %s", name)
         return (False, "No available backend")
+
+    def pixel_to_pose(self, px: int, py: int, timeout: float = 1.0) -> dict:
+        """Project a pixel to a 3D point in the map frame via ProjectPixel service.
+
+        Calls /pixel_to_pose/project_pixel (g1_agent_msgs/srv/ProjectPixel)
+        with has_angle=False — point-only, no orientation needed for detection.
+        Returns {x, y, z} in the SLAM map frame, or {0, 0, 0} on failure.
+        """
+        req = ProjectPixel.Request()
+        req.u = px
+        req.v = py
+        req.has_angle = False
+        future = self._pixel_to_pose_client.call_async(req)
+        deadline = time.monotonic() + timeout
+        while not future.done() and time.monotonic() < deadline:
+            time.sleep(0.005)
+        if not future.done() or future.result() is None:
+            logger.warning("pixel_to_pose timed out for pixel (%d, %d)", px, py)
+            raise TimeoutError
+        resp = future.result()
+        if not resp.success:
+            logger.warning("pixel_to_pose failed for pixel (%d, %d): %s", px, py, resp.message)
+            raise RuntimeError
+        return {
+            "x": resp.point.point.x,
+            "y": resp.point.point.y,
+            "z": resp.point.point.z,
+        }
+
+    def _update_robot_pose(self) -> None:
+        """Timer callback: look up map→pelvis TF and write SlamSnapshot into memory."""
+        try:
+            t = self._tf_buffer.lookup_transform("map", "pelvis", rclpy.time.Time())
+        except (tf2_ros.LookupException, tf2_ros.ConnectivityException, tf2_ros.ExtrapolationException):
+            return
+        pos = t.transform.translation
+        q = t.transform.rotation
+        yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        self._memory.update("slam", SlamSnapshot(
+            x=pos.x, y=pos.y, yaw=math.degrees(yaw), map_summary="",
+        ))
 
     def speak(self, text: str) -> float:
         try:

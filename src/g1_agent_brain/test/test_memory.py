@@ -1,16 +1,15 @@
 """Tests for Memory and MemoryIO."""
 
-import json
 import pytest
 from pathlib import Path
 
-from g1_agent.high_level.memory import (
-    Memory, MemoryIO, SlamSnapshot, SpatialSemanticPair,
+from g1_agent_brain.high_level.memory import (
+    Memory, MemoryIO, SlamSnapshot, SlamMemoryStore,
 )
-from g1_agent.high_level.task import Subtask
+from g1_agent_brain.high_level.task import Subtask
 
 
-TEST_MEMORY_DIR = Path(__file__).resolve().parents[2] / "artifacts" / "memory" / "for_test"
+TEST_MEMORY_DIR = Path(__file__).resolve().parents[1] / "artifacts" / "memory" / "for_test"
 
 
 @pytest.fixture
@@ -66,14 +65,6 @@ class TestMemoryUpdate:
         mem.update("slam", snap)
         assert mem.get("slam").x == 1.0
 
-    def test_update_spatial_semantic(self, mem):
-        mem.update("spatial_semantic", SpatialSemanticPair(x=1.0, y=2.0, label="chair", detail="wooden"))
-        mem.update("spatial_semantic", SpatialSemanticPair(x=3.0, y=4.0, label="door", detail="open"))
-        pairs = mem.get("spatial_semantic")
-        assert len(pairs) == 2
-        assert pairs[0].label == "chair"
-        assert pairs[1].detail == "open"
-
 
 class TestMemoryGet:
     def test_defaults(self, mem):
@@ -82,7 +73,6 @@ class TestMemoryGet:
         assert mem.get("status") == "idle"
         assert mem.get("action_history") == []
         assert mem.get("slam") is None
-        assert mem.get("spatial_semantic") == []
 
     def test_unknown_part(self, mem):
         assert mem.get("nonexistent") is None
@@ -95,14 +85,12 @@ class TestMemoryClear:
         mem.update("status", "walking")
         mem.update("action", ("walk", "success"))
         mem.update("slam", SlamSnapshot(1, 2, 3, "map"))
-        mem.update("spatial_semantic", SpatialSemanticPair(1, 2, "table"))
         mem.clear()
         assert mem.get("objective") == "Await instruction"
         assert mem.get("context") == ""
         assert mem.get("status") == "idle"
         assert mem.get("action_history") == []
         assert mem.get("slam") is None
-        assert mem.get("spatial_semantic") == []
 
 
 class TestPromptText:
@@ -112,7 +100,6 @@ class TestPromptText:
         mem.update("context", "Entered a long corridor")
         mem.update("action", ("walk", "success"))
         mem.update("slam", SlamSnapshot(1.5, -2.3, 180.0, "corridor"))
-        mem.update("spatial_semantic", SpatialSemanticPair(0.0, 0.0, "start", "spawn point"))
 
         text = mem.to_prompt_text()
         assert "[OBJECTIVE] Find the exit" in text
@@ -121,8 +108,22 @@ class TestPromptText:
         assert "[ACTION HISTORY]" in text
         assert "walk -> success" in text
         assert "[POSITION] x=1.50 y=-2.30 yaw=180.0 | corridor" in text
-        assert "[SPATIAL MAP]" in text
-        assert "(0.00, 0.00) start — spawn point" in text
+
+    def test_known_objects_section(self):
+        store = SlamMemoryStore()
+        store.upsert("blue box", 1.0, 0.5, 0.0, "blue box", pin=True)
+        store.upsert("door", 3.0, 1.0, 0.0, "door")
+        mem = Memory(slam_store=store)
+        mem.update("objective", "Pick up blue box")
+
+        text = mem.to_prompt_text()
+        assert "[KNOWN OBJECTS]" in text
+        assert "blue box" in text
+        assert "door" in text
+
+    def test_no_known_objects_without_store(self, mem):
+        text = mem.to_prompt_text()
+        assert "[KNOWN OBJECTS]" not in text
 
 
 # --- MemoryIO file tests (files persist after test run) ---
@@ -136,28 +137,17 @@ class TestMemoryIOSaveLoad:
         mem.update("action", ("walk", "success"))
         mem.update("action", ("rotate_left", "failed"))
         mem.update("slam", SlamSnapshot(x=3.5, y=-1.2, yaw=45.0, map_summary="narrow corridor"))
-        mem.update("spatial_semantic", SpatialSemanticPair(
-            x=1.0, y=2.0, label="kitchen chair", detail="wooden, near table", timestamp=100.0,
-        ))
-        mem.update("spatial_semantic", SpatialSemanticPair(
-            x=5.5, y=-0.3, label="doorway", detail="open, leads to hallway", timestamp=105.0,
-        ))
 
         io.save(mem)
 
         assert (memory_dir / "state.md").exists()
         assert (memory_dir / "action_history.md").exists()
-        assert (memory_dir / "spatial_semantic.md").exists()
         assert (memory_dir / "slam.md").exists()
 
         state_text = (memory_dir / "state.md").read_text()
         assert "Find the door" in state_text
         assert "walking" in state_text
         assert "Started in the hallway" in state_text
-
-        spatial_text = (memory_dir / "spatial_semantic.md").read_text()
-        assert "kitchen chair" in spatial_text
-        assert "doorway" in spatial_text
 
     def test_roundtrip(self, io, memory_dir):
         mem = Memory()
@@ -167,9 +157,6 @@ class TestMemoryIOSaveLoad:
         mem.update("action", ("walk", "success"))
         mem.update("action", ("stop", "success"))
         mem.update("slam", SlamSnapshot(x=10.0, y=20.0, yaw=270.0, map_summary="lab room"))
-        mem.update("spatial_semantic", SpatialSemanticPair(
-            x=2.0, y=3.0, label="desk", detail="has monitor", timestamp=200.0,
-        ))
         io.save(mem)
 
         mem2 = Memory()
@@ -182,10 +169,6 @@ class TestMemoryIOSaveLoad:
         assert mem2.get("action_history")[1].motion == "stop"
         assert mem2.get("slam").x == 10.0
         assert mem2.get("slam").map_summary == "lab room"
-        pairs = mem2.get("spatial_semantic")
-        assert len(pairs) == 1
-        assert pairs[0].label == "desk"
-        assert pairs[0].detail == "has monitor"
 
     def test_load_from_empty_dir_keeps_defaults(self, memory_dir):
         empty_dir = memory_dir / "empty_subdir"
@@ -195,7 +178,6 @@ class TestMemoryIOSaveLoad:
         io.load(mem)
         assert mem.get("objective") == "Await instruction"
         assert mem.get("status") == "idle"
-        assert mem.get("spatial_semantic") == []
 
 
 class TestMemoryIOSavePart:
@@ -205,16 +187,6 @@ class TestMemoryIOSavePart:
         io.save_part(mem, "objective")
         assert (memory_dir / "state.md").exists()
         assert "Partial save test" in (memory_dir / "state.md").read_text()
-
-    def test_save_part_spatial_semantic(self, io, memory_dir):
-        mem = Memory()
-        mem.update("spatial_semantic", SpatialSemanticPair(
-            x=9.0, y=8.0, label="window", detail="facing east", timestamp=300.0,
-        ))
-        io.save_part(mem, "spatial_semantic")
-        text = (memory_dir / "spatial_semantic.md").read_text()
-        assert "window" in text
-        assert "facing east" in text
 
     def test_save_part_always_writes_memory_md(self, io, memory_dir):
         mem = Memory()
@@ -240,13 +212,6 @@ class TestMemoryAutosave:
         assert "walk" in text
         assert "success" in text
 
-    def test_spatial_semantic_update_saves(self, mem_with_io, memory_dir):
-        mem_with_io.update("spatial_semantic", SpatialSemanticPair(
-            x=4.0, y=5.0, label="couch", detail="blue fabric", timestamp=400.0,
-        ))
-        text = (memory_dir / "spatial_semantic.md").read_text()
-        assert "couch" in text
-
     def test_no_io_no_crash(self, mem):
         mem.update("objective", "No IO attached")
         assert mem.get("objective") == "No IO attached"
@@ -260,9 +225,6 @@ class TestPromptFromMemoryMD:
         mem_with_io.update("context", "Testing the query path")
         mem_with_io.update("action", ("walk", "success"))
         mem_with_io.update("slam", SlamSnapshot(1.0, 2.0, 90.0, "test room"))
-        mem_with_io.update("spatial_semantic", SpatialSemanticPair(
-            x=3.0, y=4.0, label="table", detail="round, wooden", timestamp=500.0,
-        ))
 
         text = mem_with_io.to_prompt_text()
         file_text = (memory_dir / "MEMORY.md").read_text()
@@ -273,7 +235,6 @@ class TestPromptFromMemoryMD:
         assert "Testing the query path" in text
         assert "walk" in text
         assert "1.00" in text
-        assert "table" in text
 
     def test_to_prompt_text_fallback_without_io(self, mem):
         """Without IO, to_prompt_text() renders from in-memory state."""
@@ -290,8 +251,6 @@ class TestPromptFromMemoryMD:
         mem.update("action", ("walk", "success"))
         mem.update("action", ("rotate_left", "failed"))
         mem.update("slam", SlamSnapshot(5.0, 10.0, 45.0, "main hall"))
-        mem.update("spatial_semantic", SpatialSemanticPair(1.0, 1.0, "pillar", "concrete"))
-        mem.update("spatial_semantic", SpatialSemanticPair(2.0, 3.0, "bench", "metal"))
         io.save(mem)
 
         text = (memory_dir / "MEMORY.md").read_text()
@@ -305,35 +264,23 @@ class TestPromptFromMemoryMD:
         assert "## Action History" in text
         assert "walk" in text
         assert "rotate_left" in text
-        assert "## Spatial Map" in text
-        assert "pillar" in text
-        assert "bench" in text
+
+    def test_memory_md_known_objects_section(self, io, memory_dir):
+        """MEMORY.md includes ## Known Objects when slam_store is populated."""
+        store = SlamMemoryStore()
+        store.upsert("lab door", 2.0, 1.0, 0.0, "lab door", pin=True)
+        store.upsert("chair", 1.0, 0.5, 0.0, "chair")
+        mem = Memory(io=io, slam_store=store)
+        mem.update("objective", "Objects test")
+        io.save(mem)
+
+        text = (memory_dir / "MEMORY.md").read_text()
+        assert "## Known Objects" in text
+        assert "lab door" in text
+        assert "chair" in text
 
 
 # --- Large-scale tests (files persist for inspection) ---
-
-LANDMARKS = [
-    ("entrance", "glass double doors, motion sensor above"),
-    ("reception_desk", "wooden desk, has a bell and sign-in sheet"),
-    ("elevator_A", "out of order, yellow tape across doors"),
-    ("elevator_B", "working, goes to floors 1-5"),
-    ("hallway_east", "long corridor, fluorescent lights, fire extinguisher on wall"),
-    ("hallway_west", "short corridor, leads to stairwell"),
-    ("lab_101", "robotics lab, 4 workbenches, soldering stations"),
-    ("lab_102", "ML lab, rack of GPUs, whiteboard with diagrams"),
-    ("kitchen", "shared kitchen, coffee machine, microwave, fridge"),
-    ("meeting_room_A", "6 chairs, projector, whiteboard"),
-    ("meeting_room_B", "small, 4 chairs, TV screen on wall"),
-    ("bathroom", "single occupancy, near kitchen"),
-    ("stairwell", "emergency exit, goes to floors 1-3"),
-    ("server_room", "locked, keycard required, loud fans"),
-    ("storage_closet", "cleaning supplies, spare chairs"),
-    ("fire_exit_north", "push bar door, alarm will sound"),
-    ("fire_exit_south", "push bar door, leads to parking lot"),
-    ("water_fountain", "between lab 101 and lab 102"),
-    ("notice_board", "pinned memos, fire drill schedule"),
-    ("charging_station", "robot charging dock, 2 slots, 1 occupied"),
-]
 
 PATROL_ACTIONS = [
     ("walk", "success"),
@@ -365,8 +312,8 @@ PATROL_ACTIONS = [
 
 
 class TestLargeScale:
-    """Simulate a full patrol session: many landmarks, long action history,
-    evolving state. Files persist under artifacts/memory/for_test/ for inspection."""
+    """Simulate a full patrol session with long action history.
+    Files persist under artifacts/memory/for_test/ for inspection."""
 
     def _build_patrol_memory(self) -> Memory:
         mem = Memory()
@@ -399,13 +346,6 @@ class TestLargeScale:
         mem.update("subtask_finish", "failed")
         mem.update("subtask_start", None)
 
-        for i, (label, detail) in enumerate(LANDMARKS):
-            x = (i % 5) * 3.0 + 0.5
-            y = (i // 5) * 4.0 - 2.0
-            mem.update("spatial_semantic", SpatialSemanticPair(
-                x=x, y=y, label=label, detail=detail, timestamp=1000.0 + i * 12.0,
-            ))
-
         for motion, outcome in PATROL_ACTIONS:
             mem.update("action", (motion, outcome))
 
@@ -433,24 +373,12 @@ class TestLargeScale:
         lines = [l for l in text.splitlines() if l.strip().startswith("walk") or l.strip().startswith("stop") or l.strip().startswith("rotate")]
         assert len(lines) == 19
         assert "[POSITION] x=12.50 y=6.00 yaw=135.0" in text
-        assert "[SPATIAL MAP]" in text
-        assert "charging_station" in text
-        assert "entrance" in text
 
     def test_large_memory_action_count(self):
         """25 actions inserted, 19 unique consecutive stored after dedup."""
         patrol = self._build_patrol_memory()
         history = patrol.get("action_history")
         assert len(history) == 19
-
-    def test_large_memory_all_landmarks(self):
-        """All 20 landmarks stored."""
-        patrol = self._build_patrol_memory()
-        pairs = patrol.get("spatial_semantic")
-        assert len(pairs) == 20
-        labels = {p.label for p in pairs}
-        for label, _ in LANDMARKS:
-            assert label in labels
 
     def test_large_io_roundtrip(self, io, memory_dir):
         """Save and reload a full patrol memory, verify all data survives."""
@@ -471,15 +399,6 @@ class TestLargeScale:
             assert a.motion == b.motion
             assert a.outcome == b.outcome
 
-        orig_pairs = patrol.get("spatial_semantic")
-        load_pairs = loaded.get("spatial_semantic")
-        assert len(load_pairs) == len(orig_pairs)
-        for a, b in zip(orig_pairs, load_pairs):
-            assert a.label == b.label
-            assert a.detail == b.detail
-            assert abs(a.x - b.x) < 0.01
-            assert abs(a.y - b.y) < 0.01
-
         assert loaded.get("slam").x == 12.5
         assert loaded.get("slam").map_summary == "floor 2, near charging station, 80% mapped"
 
@@ -495,12 +414,6 @@ class TestLargeScale:
         hist_text = (memory_dir / "action_history.md").read_text()
         hist_rows = [l for l in hist_text.splitlines() if l.startswith("| ") and not l.startswith("| #") and not l.startswith("|--")]
         assert len(hist_rows) == 19
-
-        spatial_text = (memory_dir / "spatial_semantic.md").read_text()
-        spatial_rows = [l for l in spatial_text.splitlines() if l.startswith("| ") and not l.startswith("| X") and not l.startswith("|--")]
-        assert len(spatial_rows) == 20
-        assert "charging_station" in spatial_text
-        assert "glass double doors" in spatial_text
 
         slam_text = (memory_dir / "slam.md").read_text()
         assert "12.50" in slam_text
@@ -525,15 +438,8 @@ class TestLargeScale:
         assert "## Position" in text
         assert "80% mapped" in text
         assert "## Action History" in text
-        assert "## Spatial Map" in text
-        assert "entrance" in text
-        assert "charging_station" in text
         # conversation NOT in MEMORY.md
         assert "Go patrol floor 2" not in text
-        # all 20 landmarks in spatial map
-        spatial_section = text.split("## Spatial Map")[1]
-        spatial_rows = [l for l in spatial_section.splitlines() if l.startswith("|") and not l.startswith("| X") and not l.startswith("|--")]
-        assert len(spatial_rows) == 20
 
     def test_large_conversation_file(self, io, memory_dir):
         """conversation.md is separate and has all turns."""

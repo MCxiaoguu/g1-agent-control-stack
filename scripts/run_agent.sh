@@ -17,7 +17,7 @@
 # --- Terminal 3: ROS launch (system python, nav + agent nodes) ---
 export PATH=/usr/bin:/usr/local/bin:$PATH
 source /opt/ros/humble/setup.bash
-cd /ros2_ws
+cd /ros2_ws/g1-agent
 source install/setup.bash
 source .env
 ros2 launch g1_agent_bringup g1_agent.launch.py

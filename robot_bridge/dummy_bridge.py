@@ -92,13 +92,23 @@ class DummyBridge:
     def __init__(self):
         self._world = WorldState()
         self._connected = True
+        self._velocity = [0.0, 0.0, 0.0, 0.0]
+        self._vel_lock = threading.Lock()
+        self._stop_event = threading.Event()
+        threading.Thread(target=self._controller_loop, daemon=True).start()
 
     @property
     def world(self):
         return self._world
 
-    def send_locomotion_command(self, lx: float, ly: float, rx: float, ry: float):
-        self._world.apply_locomotion(lx, ly, rx, ry)
+    def _controller_loop(self):
+        """Simulates lerobot's _controller_loop — applies held velocity at ~50Hz."""
+        while not self._stop_event.is_set():
+            with self._vel_lock:
+                lx, ly, rx, ry = self._velocity
+            if lx != 0.0 or ly != 0.0 or rx != 0.0 or ry != 0.0:
+                self._world.apply_locomotion(lx, ly, rx, ry)
+            time.sleep(0.02)
 
     def execute_named_action(self, action: str, params: dict) -> tuple[bool, str]:
         if action not in NAMED_ACTIONS:
@@ -111,14 +121,15 @@ class DummyBridge:
 
         speed = params.get("speed", 0.3)
         rotate_speed = params.get("rotate_speed", 0.4)
-        if action == "walk":
-            self.send_locomotion_command(0.0, speed, 0.0, 0.0)
-        elif action == "rotate_left":
-            self.send_locomotion_command(0.0, 0.0, -rotate_speed, 0.0)
-        elif action == "rotate_right":
-            self.send_locomotion_command(0.0, 0.0, rotate_speed, 0.0)
-        elif action == "stop":
-            self.send_locomotion_command(0.0, 0.0, 0.0, 0.0)
+        with self._vel_lock:
+            if action == "walk":
+                self._velocity = [0.0, speed, 0.0, 0.0]
+            elif action == "rotate_left":
+                self._velocity = [0.0, 0.0, -rotate_speed, 0.0]
+            elif action == "rotate_right":
+                self._velocity = [0.0, 0.0, rotate_speed, 0.0]
+            elif action == "stop":
+                self._velocity = [0.0, 0.0, 0.0, 0.0]
         return True, ""
 
     def speak(self, text: str) -> float:
@@ -158,6 +169,7 @@ class DummyBridge:
         return frame
 
     def disconnect(self):
+        self._stop_event.set()
         self._connected = False
         logger.info("Dummy robot disconnected")
 

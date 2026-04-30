@@ -1,8 +1,8 @@
-import json
 import logging
+import math
 import threading
 import time
-from dataclasses import dataclass, asdict
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -27,39 +27,186 @@ class SlamSnapshot:
 
 
 @dataclass
-class SpatialSemanticPair:
-    """A location tagged with what was observed there."""
-    x: float
+class SlamEntry:
+    label: str          # primary key, e.g. "lab room door"
+    x: float            # 3D map-frame coordinate (from pixel_to_pose ROS node)
     y: float
-    label: str
-    detail: str = ""
-    timestamp: float = 0.0
+    z: float
+    description: str    # visual detail + user context fused at detection time
+    tier: Literal["current_interest", "detail", "coarse"]
+
+
+class SlamMemoryStore:
+    """Three-tier spatial semantic store.
+
+    Tiers (eviction-ordered):
+      current_interest — pinned by active subtask; eviction-immune.
+      detail           — nearby objects; distance-managed.
+      coarse           — distant landmarks; distance-managed.
+
+    Deduplication is label-keyed: same label = update in place.
+    Distance calculation is a stub (returns 0.0) until TF is wired up.
+    """
+
+    def __init__(
+        self,
+        interest_capacity: int = 3,
+        detail_capacity: int = 5,
+        coarse_capacity: int = 7,
+    ):
+        self._interest_cap = interest_capacity
+        self._detail_cap = detail_capacity
+        self._coarse_cap = coarse_capacity
+        self._entries: dict[str, SlamEntry] = {}  # label → SlamEntry
+        self._lock = threading.Lock()
+
+    # --- public API ---
+
+    def upsert(
+        self,
+        label: str,
+        x: float,
+        y: float,
+        z: float,
+        description: str,
+        pin: bool = False,
+    ) -> None:
+        """Insert or update an entry. pin=True promotes to current_interest."""
+        # TODO: dedup relies on the detection prompt instructing the LLM to
+        # reuse known labels. If duplicates still slip through, add fuzzy
+        # matching here (e.g. embedding similarity or LLM-based merge).
+        with self._lock:
+            tier: Literal["current_interest", "detail", "coarse"] = (
+                "current_interest" if pin else "detail"
+            )
+            entry = SlamEntry(label=label, x=x, y=y, z=z,
+                              description=description, tier=tier)
+            if pin:
+                self._make_room_in("current_interest")
+            else:
+                self._make_room_in("detail")
+            self._entries[label] = entry
+
+    def unpin(self, label: str) -> None:
+        """Demote a current_interest entry to detail. Called on subtask change."""
+        with self._lock:
+            entry = self._entries.get(label)
+            if entry and entry.tier == "current_interest":
+                self._make_room_in("detail")
+                entry.tier = "detail"
+
+    def query(self, label: str, get_pose: bool = False) -> dict | None:
+        """Return semantic info (and optionally 3D coords) for a label."""
+        with self._lock:
+            entry = self._entries.get(label)
+            if entry is None:
+                return None
+            result = {
+                "label": entry.label,
+                "description": entry.description,
+                "tier": entry.tier,
+                # TODO: compute from stored coord vs robot pelvis pose via TF
+                "spatial_hint": "unknown",
+            }
+            if get_pose:
+                result["x"] = entry.x
+                result["y"] = entry.y
+                result["z"] = entry.z
+            return result
+
+    def get_labels_by_tier(self) -> dict[str, list[str]]:
+        """Return a snapshot of labels grouped by tier for [KNOWN OBJECTS] injection."""
+        with self._lock:
+            result: dict[str, list[str]] = {
+                "current_interest": [],
+                "detail": [],
+                "coarse": [],
+            }
+            for entry in self._entries.values():
+                result[entry.tier].append(entry.label)
+            return result
+
+    def get_known_objects_for_prompt(self) -> list[dict]:
+        """Return label+coords snapshot for injection into the detection prompt."""
+        with self._lock:
+            return [
+                {"label": e.label, "x": round(e.x, 2), "y": round(e.y, 2), "z": round(e.z, 2)}
+                for e in self._entries.values()
+            ]
+
+    def _get_entry(self, label: str) -> SlamEntry | None:
+        """Direct entry access for tests."""
+        with self._lock:
+            return self._entries.get(label)
+
+    # --- internal helpers (caller may or may not hold lock) ---
+
+    def _tier_entries(self, tier: str) -> list[SlamEntry]:
+        return [e for e in self._entries.values() if e.tier == tier]
+
+    def _tier_capacity(self, tier: str) -> int:
+        return {
+            "current_interest": self._interest_cap,
+            "detail": self._detail_cap,
+            "coarse": self._coarse_cap,
+        }[tier]
+
+    def _make_room_in(self, tier: str) -> None:
+        """Ensure there is one free slot in `tier`. Caller holds lock."""
+        entries = self._tier_entries(tier)
+        cap = self._tier_capacity(tier)
+        if len(entries) < cap:
+            return
+        # Evict/demote the farthest entry
+        farthest = max(entries, key=lambda e: self._distance_to_robot(e))
+        if tier == "detail":
+            # Demote to coarse, making room there first
+            self._make_room_in("coarse")
+            farthest.tier = "coarse"
+        else:
+            # coarse or current_interest overflow: evict entirely
+            del self._entries[farthest.label]
+
+    def _promote_to_interest(self, entry: SlamEntry) -> None:
+        """Promote an existing entry to current_interest. Caller holds lock."""
+        self._make_room_in("current_interest")
+        entry.tier = "current_interest"
+
+    def _distance_to_robot(self, entry: SlamEntry) -> float:
+        # TODO: use TF transform to get robot pelvis position in world frame,
+        # then compute Euclidean distance to entry.{x,y,z}.
+        # For now, use stored coordinates directly as a proxy.
+        return math.sqrt(entry.x ** 2 + entry.y ** 2 + entry.z ** 2)
 
 
 class Memory:
     """Unified agent memory composed of named parts.
 
     State parts (reset on clear):
-      objective, context, status, action_history, slam,
-      spatial_semantic, subtasks
+      objective, context, status, action_history, slam, subtasks
 
     Session parts (persist across clear):
       conversation — multi-turn history with the user
 
+    Spatial semantic memory is managed by SlamMemoryStore (optional).
     All parts are thread-safe.
     """
 
-    def __init__(self, io: "MemoryIO | None" = None):
+    def __init__(
+        self,
+        io: "MemoryIO | None" = None,
+        slam_store: SlamMemoryStore | None = None,
+    ):
         self._lock = threading.Lock()
         self._objective: str = "Await instruction"
         self._context: str = ""
         self._status: str = "idle"
         self._action_history: list[ActionRecord] = []
         self._slam: SlamSnapshot | None = None
-        self._spatial_semantic: list[SpatialSemanticPair] = []
         self._subtasks: list[Subtask] = []
         self._conversation: list[dict] = []
         self._io = io
+        self.slam_store = slam_store  # public: SlamDetectionLoop and loop.py access it
 
     def update(self, part: str, data) -> None:
         save_key = part
@@ -80,8 +227,6 @@ class Memory:
                 save_key = "action_history"
             elif part == "slam":
                 self._slam = data
-            elif part == "spatial_semantic":
-                self._spatial_semantic.append(data)
             elif part == "plan":
                 self._subtasks = list(data)
                 save_key = "subtasks"
@@ -121,8 +266,6 @@ class Memory:
                 return list(self._action_history)
             elif part == "slam":
                 return self._slam
-            elif part == "spatial_semantic":
-                return list(self._spatial_semantic)
             elif part == "subtasks":
                 return list(self._subtasks)
             elif part == "active_subtask":
@@ -167,21 +310,6 @@ class Memory:
                 lines = [f"  {r.motion} -> {r.outcome}" for r in self._action_history]
                 sections.append("[ACTION HISTORY]\n" + "\n".join(lines))
 
-            if self._slam:
-                s = self._slam
-                sections.append(
-                    f"[POSITION] x={s.x:.2f} y={s.y:.2f} yaw={s.yaw:.1f} | {s.map_summary}"
-                )
-
-            if self._spatial_semantic:
-                lines = []
-                for p in self._spatial_semantic:
-                    entry = f"  ({p.x:.2f}, {p.y:.2f}) {p.label}"
-                    if p.detail:
-                        entry += f" — {p.detail}"
-                    lines.append(entry)
-                sections.append("[SPATIAL MAP]\n" + "\n".join(lines))
-
             return "\n".join(sections)
 
     def apply_plan_result(self, result) -> None:
@@ -206,6 +334,11 @@ class Memory:
             return True
         return False
 
+    def notify_slam_store_updated(self) -> None:
+        """Flush MEMORY.md after an external change to slam_store (e.g. detection loop upsert)."""
+        if self._io:
+            self._io.save_part(self, "slam_store")
+
     def record_user_input(self, text: str) -> None:
         self.update("conversation", {"role": "user", "text": text})
 
@@ -216,9 +349,9 @@ class Memory:
             self._status = "idle"
             self._action_history.clear()
             self._slam = None
-            self._spatial_semantic.clear()
             self._subtasks.clear()
             # conversation intentionally NOT cleared — it's session-level
+
 
 class MemoryIO:
     """Read/write memory parts to markdown files under artifacts/memory/.
@@ -226,8 +359,10 @@ class MemoryIO:
     Layout:
       state.md             — objective, status, context
       action_history.md    — table of recent actions
-      spatial_semantic.md  — table of location-label pairs
       slam.md              — current position snapshot
+      subtasks.md          — subtask list
+      conversation.md      — conversation history
+      MEMORY.md            — combined snapshot for the planner
     """
 
     def __init__(self, root: str | Path = "artifacts/memory"):
@@ -239,7 +374,6 @@ class MemoryIO:
             self._write_state(memory)
             self._write_subtasks(memory)
             self._write_action_history(memory)
-            self._write_spatial_semantic(memory)
             self._write_slam(memory)
             self._write_conversation(memory)
             self._write_memory_md(memory)
@@ -249,7 +383,6 @@ class MemoryIO:
             self._read_state(memory)
             self._read_subtasks(memory)
             self._read_action_history(memory)
-            self._read_spatial_semantic(memory)
             self._read_slam(memory)
             self._read_conversation(memory)
 
@@ -261,9 +394,7 @@ class MemoryIO:
                 self._write_subtasks(memory)
             elif part == "action_history":
                 self._write_action_history(memory)
-            elif part == "spatial_semantic":
-                self._write_spatial_semantic(memory)
-            elif part == "slam":
+            elif part in ("slam", "slam_store"):
                 self._write_slam(memory)
             elif part == "conversation":
                 self._write_conversation(memory)
@@ -310,18 +441,6 @@ class MemoryIO:
         lines.append("")
         (self._root / "action_history.md").write_text("\n".join(lines))
 
-    def _write_spatial_semantic(self, memory: Memory) -> None:
-        lines = [
-            "# Spatial Semantic Map",
-            "",
-            "| X | Y | Label | Detail | Timestamp |",
-            "|---|---|-------|--------|-----------|",
-        ]
-        for p in memory._spatial_semantic:
-            lines.append(f"| {p.x:.2f} | {p.y:.2f} | {p.label} | {p.detail} | {p.timestamp:.2f} |")
-        lines.append("")
-        (self._root / "spatial_semantic.md").write_text("\n".join(lines))
-
     def _write_memory_md(self, memory: Memory) -> None:
         """Write combined MEMORY.md — state snapshot for the planner.
 
@@ -351,15 +470,6 @@ class MemoryIO:
         if memory._context:
             lines += ["## Context", "", memory._context, ""]
 
-        if memory._slam:
-            s = memory._slam
-            lines += [
-                "## Position",
-                "",
-                f"x={s.x:.2f}, y={s.y:.2f}, yaw={s.yaw:.1f} | {s.map_summary}",
-                "",
-            ]
-
         if memory._action_history:
             lines += [
                 "## Action History",
@@ -371,34 +481,38 @@ class MemoryIO:
                 lines.append(f"| {r.motion} | {r.outcome} |")
             lines.append("")
 
-        if memory._spatial_semantic:
-            lines += [
-                "## Spatial Map",
-                "",
-                "| X | Y | Label | Detail |",
-                "|---|---|-------|--------|",
-            ]
-            for p in memory._spatial_semantic:
-                lines.append(f"| {p.x:.2f} | {p.y:.2f} | {p.label} | {p.detail} |")
-            lines.append("")
-
         (self._root / "MEMORY.md").write_text("\n".join(lines))
 
     def _write_slam(self, memory: Memory) -> None:
+        lines = ["# SLAM"]
+
         if memory._slam:
             s = memory._slam
-            lines = [
-                "# SLAM Position",
+            lines += [
+                "",
+                "## Robot Pose",
                 "",
                 f"- **x:** {s.x:.2f}",
                 f"- **y:** {s.y:.2f}",
                 f"- **yaw:** {s.yaw:.1f}",
                 f"- **map:** {s.map_summary}",
-                "",
             ]
-            (self._root / "slam.md").write_text("\n".join(lines))
 
-    # --- readers (caller holds memory._lock) ---
+        if memory.slam_store is not None:
+            entries = memory.slam_store.get_known_objects_for_prompt()
+            if entries:
+                lines += [
+                    "",
+                    "## Objects",
+                    "",
+                    "| Label | x | y | z |",
+                    "|-------|---|---|---|",
+                ]
+                for e in entries:
+                    lines.append(f"| {e['label']} | {e['x']:.2f} | {e['y']:.2f} | {e['z']:.2f} |")
+
+        lines.append("")
+        (self._root / "slam.md").write_text("\n".join(lines))
 
     def _write_conversation(self, memory: Memory) -> None:
         lines = ["# Conversation History", ""]
@@ -408,6 +522,8 @@ class MemoryIO:
             lines.append(f"**{role}:** {text}")
             lines.append("")
         (self._root / "conversation.md").write_text("\n".join(lines))
+
+    # --- readers (caller holds memory._lock) ---
 
     def _read_conversation(self, memory: Memory) -> None:
         path = self._root / "conversation.md"
@@ -466,24 +582,6 @@ class MemoryIO:
                     ActionRecord(motion=parts[1], outcome=parts[2], timestamp=float(parts[3]))
                 )
 
-    def _read_spatial_semantic(self, memory: Memory) -> None:
-        path = self._root / "spatial_semantic.md"
-        if not path.exists():
-            return
-        memory._spatial_semantic = []
-        for line in path.read_text().splitlines():
-            if not line.startswith("|") or line.startswith("| X") or line.startswith("|--"):
-                continue
-            parts = [c.strip() for c in line.split("|")[1:-1]]
-            if len(parts) >= 5:
-                memory._spatial_semantic.append(
-                    SpatialSemanticPair(
-                        x=float(parts[0]), y=float(parts[1]),
-                        label=parts[2], detail=parts[3],
-                        timestamp=float(parts[4]),
-                    )
-                )
-
     def _read_slam(self, memory: Memory) -> None:
         path = self._root / "slam.md"
         if not path.exists():
@@ -499,4 +597,3 @@ class MemoryIO:
                 x=float(vals["x"]), y=float(vals["y"]),
                 yaw=float(vals["yaw"]), map_summary=vals.get("map", ""),
             )
-

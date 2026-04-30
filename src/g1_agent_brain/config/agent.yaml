@@ -9,3 +9,4 @@ agent_node:
     agent_log_only: true
     voice_mode: "topic"
     mic_server_url: "http://192.168.123.100:8089"
+    memory_root: "/ros2_ws/g1-agent/artifacts/memory"
