@@ -24,8 +24,8 @@ from rclpy.qos import QoSProfile
 from sensor_msgs.msg import Image
 from std_msgs.msg import Empty, String
 
-# TODO: import PixelToPose service type once the pixel_to_pose service PR is merged
-# from g1_navigation.srv import PixelToPose  (or whatever the srv package ends up being)
+# TODO: uncomment once pixel_to_pose service PR is merged
+# from g1_navigation.srv import PixelToPose
 from g1_agent_msgs.srv import Describe, ExecuteMotion
 
 from g1_agent_brain.high_level.memory import Memory, MemoryIO, SlamMemoryStore
@@ -188,8 +188,9 @@ class AgentNode(Node):
         self.create_subscription(Image, camera_topic, self._image_callback, 1)
         self.get_logger().info("Subscribed to camera: %s" % camera_topic)
 
-        # TODO: create service client once pixel_to_pose service PR is merged
+        # TODO: uncomment once pixel_to_pose service PR is merged
         # self._pixel_to_pose_client = self.create_client(PixelToPose, '/pixel_to_pose')
+        self._pixel_to_pose_client = None
 
         self._backend_clients: dict[str, rclpy.client.Client] = {}
         available_actions = self._discover_backends()
@@ -377,14 +378,42 @@ class AgentNode(Node):
         return (False, "No available backend")
 
     def pixel_to_pose(self, px: int, py: int, timeout: float = 1.0) -> dict:
-        """Call the pixel_to_pose ROS service to get a 3D map-frame coordinate.
+        """Call the pixel_to_pose ROS service to get a 3D point in the map frame.
 
-        TODO: implement once pixel_to_pose service PR is merged.
-          - Create service client in __init__ (see TODO comment there)
-          - Build request with pixel coords, call async, wait for response
-          - Return {"x": resp.x, "y": resp.y, "z": resp.z}
-        Returns {x, y, z} in the SLAM map frame.
+        Service interface (g1_navigation/srv/PixelToPose):
+          Request:  u (int32), v (int32), angle_deg (float64), has_angle (bool)
+          Response: success (bool), message (str),
+                    pose (PoseStamped, only valid when has_angle=True),
+                    point (PointStamped, always valid on success)
+
+        We call with has_angle=False — we only need the 3D point, not orientation.
+        Returns {x, y, z} in the SLAM map frame, or {0, 0, 0} on failure.
         """
+        if self._pixel_to_pose_client is None:
+            # TODO: remove once pixel_to_pose service PR is merged
+            return {"x": 0.0, "y": 0.0, "z": 0.0}
+
+        # TODO: uncomment once pixel_to_pose service PR is merged
+        # req = PixelToPose.Request()
+        # req.u = px
+        # req.v = py
+        # req.has_angle = False
+        # future = self._pixel_to_pose_client.call_async(req)
+        # deadline = time.monotonic() + timeout
+        # while not future.done() and time.monotonic() < deadline:
+        #     time.sleep(0.005)
+        # if not future.done() or future.result() is None:
+        #     logger.warning("pixel_to_pose timeout for pixel (%d, %d)", px, py)
+        #     return {"x": 0.0, "y": 0.0, "z": 0.0}
+        # resp = future.result()
+        # if not resp.success:
+        #     logger.warning("pixel_to_pose failed: %s", resp.message)
+        #     return {"x": 0.0, "y": 0.0, "z": 0.0}
+        # return {
+        #     "x": resp.point.point.x,
+        #     "y": resp.point.point.y,
+        #     "z": resp.point.point.z,
+        # }
         return {"x": 0.0, "y": 0.0, "z": 0.0}
 
     def speak(self, text: str) -> float:

@@ -53,7 +53,7 @@ Just issue a subtask like "stand still" or return nothing. Stay silent.
 
 INTERRUPTS:
   6. When a subtask shows status "preempted" in the subtask list, the user spoke \
-during its execution. Listen to the audio and respond accordingly.
+during its execution. Respond accordingly.
   7. Urgent commands ("stop", "come here") — handle immediately.
   8. Additive commands ("also check the kitchen") — acknowledge, handle it, then \
 re-issue the preempted subtask to resume where you left off.
