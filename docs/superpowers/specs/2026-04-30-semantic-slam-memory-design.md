@@ -43,9 +43,9 @@ No timestamp field — tier membership and label content encode recency implicit
 
 ```python
 SlamMemoryStore(
-    interest_capacity: int = 10,
-    detail_capacity: int = 30,
-    coarse_capacity: int = 70,
+    interest_capacity: int = 3,
+    detail_capacity: int = 5,
+    coarse_capacity: int = 7,
 )
 ```
 
@@ -55,9 +55,9 @@ Tier sizes are tunable at init. Total budget = `interest_capacity + detail_capac
 
 | Tier | Capacity | Eviction | Purpose |
 |---|---|---|---|
-| `current_interest` | 10 | Immune — only demoted when subtask changes | Objects relevant to active subtask (manipulation targets, nav goals) |
-| `detail` | 30 | Distance-based: farthest entry demoted to coarse when full | Nearby objects, full label + coord |
-| `coarse` | 70 | Distance-based: farthest entry evicted when full | Distant landmarks, compressed representations |
+| `current_interest` | 3 | Immune — only demoted when subtask changes | Objects relevant to active subtask (manipulation targets, nav goals) |
+| `detail` | 5 | Distance-based: farthest entry demoted to coarse when full | Nearby objects, full label + coord |
+| `coarse` | 7 | Distance-based: farthest entry evicted when full | Distant landmarks, compressed representations |
 
 ### Deduplication
 
