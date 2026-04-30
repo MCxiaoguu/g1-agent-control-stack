@@ -1,0 +1,173 @@
+"""Async SLAM detection loop.
+
+Continuously calls Gemini Robotics to detect objects in the camera frame,
+resolves 2D pixel points to 3D world-frame coords via the pixel_to_pose
+ROS service, and upserts results into SlamMemoryStore.
+
+API reference: https://ai.google.dev/gemini-api/docs/robotics-overview
+Pointing to objects: https://ai.google.dev/gemini-api/docs/robotics-overview#pointing-to-objects
+Coordinate system: points are [y, x] normalized to [0, 1000].
+  pixel_x = int(norm_x / 1000 * image_width)
+  pixel_y = int(norm_y / 1000 * image_height)
+Model: gemini-robotics-er-1.6-preview
+Config: temperature=1.0, thinking_budget=0 for detection tasks.
+"""
+
+import json
+import logging
+import re
+import threading
+import time
+
+import cv2
+import numpy as np
+from google import genai
+from google.genai import types
+
+from g1_agent_brain.high_level.memory import Memory, SlamMemoryStore
+
+logger = logging.getLogger(__name__)
+
+_DETECTION_PROMPT = """\
+Get all objects visible in this image. For each object, return a point at its center.
+
+Context — current objective: {objective}
+Active subtask: {subtask}
+
+Use the context to generate rich, specific labels. For example:
+- If the user mentioned "lab room", label the door "lab room door" not just "door"
+- If the subtask is "pick up the ball", mark that ball with pin=true
+
+Return format (JSON array, no code fencing):
+[{{"point": [y, x], "label": "<label>", "pin": <true|false>}}]
+Points are in [y, x] format normalized to 0-1000.
+If no objects are found, return [].
+"""
+
+
+class SlamDetectionLoop:
+    """Async daemon thread that keeps SlamMemoryStore updated from camera frames.
+
+    Timing: detection_interval is a floor. If the LLM call takes longer,
+    the next cycle starts immediately. Set detection_interval=0.0 (default)
+    for back-to-back calls with no artificial delay.
+    """
+
+    def __init__(
+        self,
+        store: SlamMemoryStore,
+        memory: Memory,
+        pixel_to_pose_fn,
+        get_camera_frame_fn,
+        gemini_api_key: str,
+        detection_interval: float = 0.0,
+        model: str = "gemini-robotics-er-1.6-preview",
+    ):
+        self._store = store
+        self._memory = memory
+        self._pixel_to_pose = pixel_to_pose_fn
+        self._get_camera_frame = get_camera_frame_fn
+        self._client = genai.Client(api_key=gemini_api_key)
+        self._model = model
+        self._detection_interval = detection_interval
+        self._shutdown = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        self._shutdown.clear()
+        self._thread = threading.Thread(
+            target=self._loop, daemon=True, name="slam-detection"
+        )
+        self._thread.start()
+        logger.info("SlamDetectionLoop started (interval=%.1fs)", self._detection_interval)
+
+    def stop(self) -> None:
+        self._shutdown.set()
+
+    def _loop(self) -> None:
+        while not self._shutdown.is_set():
+            t_start = time.monotonic()
+            try:
+                self._run_cycle()
+            except Exception:
+                logger.exception("SlamDetectionLoop cycle failed")
+            elapsed = time.monotonic() - t_start
+            sleep_for = max(0.0, self._detection_interval - elapsed)
+            if sleep_for > 0:
+                self._shutdown.wait(timeout=sleep_for)
+
+    def _run_cycle(self) -> None:
+        frame = self._get_camera_frame()
+        if frame is None:
+            return
+
+        objective = self._memory.get("objective") or "none"
+        active = self._memory.get("active_subtask")
+        subtask_text = active.description if active else "none"
+
+        prompt = _DETECTION_PROMPT.format(objective=objective, subtask=subtask_text)
+
+        h, w = frame.shape[:2]
+        resized = cv2.resize(frame, (512, 384))
+        rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB) if frame.shape[2] == 3 else resized
+        _, jpeg_bytes = cv2.imencode(".jpg", rgb, [cv2.IMWRITE_JPEG_QUALITY, 75])
+        img_w, img_h = 512, 384
+
+        response = self._client.models.generate_content(
+            model=self._model,
+            contents=[
+                types.Part.from_bytes(data=jpeg_bytes.tobytes(), mime_type="image/jpeg"),
+                types.Part.from_text(text=prompt),
+            ],
+            config=types.GenerateContentConfig(
+                temperature=1.0,
+                thinking_config=types.ThinkingConfig(thinking_budget=0),
+            ),
+        )
+
+        detections = self._parse_response(response.text)
+        if not detections:
+            return
+
+        for det in detections:
+            point = det.get("point")
+            label = det.get("label", "").strip()
+            pin = bool(det.get("pin", False))
+
+            if not label or not point or len(point) < 2:
+                continue
+
+            norm_y, norm_x = point[0], point[1]
+            px = int(norm_x / 1000 * img_w)
+            py = int(norm_y / 1000 * img_h)
+
+            try:
+                pose = self._pixel_to_pose(px, py)
+            except Exception:
+                logger.warning("pixel_to_pose failed for %s at (%d,%d)", label, px, py)
+                continue
+
+            # x, y, z are in the SLAM map frame (returned by pixel_to_pose service)
+            self._store.upsert(
+                label=label,
+                x=pose.get("x", 0.0),
+                y=pose.get("y", 0.0),
+                z=pose.get("z", 0.0),
+                description=label,
+                pin=pin,
+            )
+            logger.debug("Upserted '%s' pin=%s at (%.2f, %.2f, %.2f)",
+                         label, pin, pose.get("x", 0), pose.get("y", 0), pose.get("z", 0))
+
+    def _parse_response(self, text: str) -> list[dict]:
+        if not text:
+            return []
+        # Strip markdown code fencing if model ignores the instruction
+        text = re.sub(r"```[a-z]*\n?", "", text).strip()
+        try:
+            result = json.loads(text)
+            if isinstance(result, list):
+                return result
+        except json.JSONDecodeError:
+            logger.warning("Failed to parse detection response: %s", text[:200])
+        return []

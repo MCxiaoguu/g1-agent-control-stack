@@ -42,12 +42,15 @@ class HighLevelPlanner:
         audio_bytes: bytes,
         conversation: list[dict],
         frame: np.ndarray | None = None,
-    ) -> PlanResult:
-        """Decide next subtask or speech given memory + audio + frame + conversation history.
+        extra_contents: list[types.Content] | None = None,
+    ) -> tuple[str, Any]:
+        """Single Gemini call within a multi-turn loop.
 
-        conversation: list of {"role": "user"|"model", "text": str} from Memory.
-        These are passed as real Content objects before the current memory+audio
-        so the KV cache keeps the growing conversation prefix warm.
+        Returns (function_name, args_dict) so the caller (loop.py) can decide
+        whether to resolve a query_object call or accept a plan call.
+
+        extra_contents: injected function_response Content objects from prior
+        query_object resolutions in the same planning cycle.
         """
         history = [
             types.Content(
@@ -61,6 +64,8 @@ class HighLevelPlanner:
         current = types.Content(role="user", parts=current_parts)
 
         contents = history + [current]
+        if extra_contents:
+            contents = contents + extra_contents
 
         response = self._client.models.generate_content(
             model=self._model_name,
@@ -70,24 +75,8 @@ class HighLevelPlanner:
 
         return self._parse_response(response)
 
-    def _parse_response(self, response) -> PlanResult:
+    def _parse_response(self, response) -> tuple[str, Any]:
         for part in response.candidates[0].content.parts:
-            if part.function_call and part.function_call.name == "plan":
-                args = dict(part.function_call.args)
-                subtask = None
-                if args.get("subtask"):
-                    st = args["subtask"]
-                    subtask = Subtask(
-                        description=st.get("description", ""),
-                        completion_hint=st.get("completion_hint", ""),
-                    )
-                return PlanResult(
-                    subtask=subtask,
-                    speech=args.get("speech"),
-                    objective=args.get("objective"),
-                    user_said=args.get("user_said"),
-                )
-            if part.function_call and part.function_call.name == "get_objects":
-                logger.info("Planner called get_objects (SLAM stub — returning empty)")
-                return PlanResult()
-        raise ValueError("No plan() call in Gemini response")
+            if part.function_call:
+                return part.function_call.name, dict(part.function_call.args)
+        raise ValueError("No function call in Gemini response")

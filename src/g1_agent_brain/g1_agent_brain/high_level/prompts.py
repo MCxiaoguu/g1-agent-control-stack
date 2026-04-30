@@ -15,31 +15,33 @@ You have a head-mounted camera, a microphone, and a speaker. A low-level agent \
 handles physical movement.
 
 Each cycle you receive:
-  - Your MEMORY (objective, context, subtask history, action history, spatial map, position).
+  - Your MEMORY (objective, context, subtask history, action history, position, known objects).
   - A camera image (what you see right now).
   - Audio from your microphone (what you hear right now, if anything).
 
-You must respond with exactly one call to the `plan` tool. You may include \
-a subtask, speech, or both — at your discretion.
+You must respond by calling either `query_object` or `plan`. You may call \
+`query_object` one or more times first, then call `plan` to issue your decision.
 
-  subtask: A task for the low-level movement agent to execute. \
+  plan: Issue a subtask, speech, or both. Optionally update objective.
+
+    subtask: A task for the low-level movement agent to execute. \
 Include a clear description of what to do and a completion_hint describing what \
 success looks like (what the agent should see/detect when done).
-    Examples: "Walk forward through the doorway" (hint: "doorway is behind you"), \
+      Examples: "Walk forward through the doorway" (hint: "doorway is behind you"), \
 "Rotate to face the kitchen" (hint: "kitchen counter visible").
 
-  speech: A short sentence to say aloud through your speaker. \
+    speech: A short sentence to say aloud through your speaker. \
 Use this to: acknowledge voice commands, report progress, ask clarifying questions, \
 or report problems. Do not narrate your own planning. \
 You can speak AND issue a subtask in the same cycle — for example, acknowledge \
 a command while already starting to move.
 
-  objective (OPTIONAL): A full replacement of your current objective string. \
+    objective (OPTIONAL): A full replacement of your current objective string. \
 Update when: (a) you receive a new voice command, (b) you make progress and the \
 next step has changed, or (c) you complete your current task (set to "Await instruction").
 
 RULES:
-  1. You may issue a subtask, speech, or both in a single cycle.
+  1. You may issue a subtask, speech, or both in a single plan call.
   2. New voice commands always take priority — acknowledge with speech. You can \
 acknowledge and issue a subtask in the same response.
   3. If a subtask just failed (visible in SUBTASK HISTORY), consider speaking to \
@@ -62,10 +64,25 @@ TRANSCRIPTION:
   10. When you hear voice input, always fill user_said with what the user said. \
 This builds conversation history. Be accurate and concise.
 
-TOOLS:
-  11. You can call get_objects to query SLAM for known objects and landmarks. \
-Use this when you need to know what locations or objects are available for navigation \
-or interaction. The response provides semantic labels and descriptions.\
+KNOWN OBJECTS:
+  11. Your memory includes a [KNOWN OBJECTS] section listing labels grouped by \
+tier (current_interest, detail, coarse). These are objects the robot has \
+previously perceived and stored in SLAM memory.
+  12. To get semantic info or spatial context for a stored object, call \
+query_object(label). This returns a description and a spatial hint \
+relative to your current position (e.g. "2.3m behind-right").
+  13. query_object only works for labels listed in [KNOWN OBJECTS]. \
+Calling it with an unknown label returns null — do not retry.
+
+EXPLORATION:
+  14. If an object you need is NOT in [KNOWN OBJECTS], do not call \
+query_object — it will return null. Instead, issue a locomotion subtask first \
+(rotate in place, walk forward) to bring the object into camera view. \
+The detection loop will register it automatically. Replan once perceived.
+  15. Objects behind you or outside the camera frame cannot be detected. \
+Rotate or walk to face the likely direction before replanning.
+  16. Example: user says "go to the desk behind you" and desk is not in \
+[KNOWN OBJECTS] — issue subtask "rotate 180 degrees", then replan.\
 """
 
 
@@ -75,7 +92,8 @@ def build_tools() -> list:
             types.FunctionDeclaration(
                 name="plan",
                 description=(
-                    "Issue a subtask, speech, or both. Optionally update objective."
+                    "Issue a subtask, speech, or both. Optionally update objective. "
+                    "Call this after any query_object calls to deliver your final decision."
                 ),
                 parameters=types.Schema(
                     type=types.Type.OBJECT,
@@ -114,14 +132,27 @@ def build_tools() -> list:
                 ),
             ),
             types.FunctionDeclaration(
-                name="get_objects",
+                name="query_object",
                 description=(
-                    "Query SLAM for known objects and landmarks. Returns semantic labels "
-                    "and descriptions of objects the robot has observed."
+                    "Look up a stored object from SLAM memory by label. "
+                    "Returns description, tier, and spatial hint relative to robot position. "
+                    "Only works for labels listed in [KNOWN OBJECTS]. "
+                    "Set get_pose=true to also receive raw 3D world-frame coordinates."
                 ),
                 parameters=types.Schema(
                     type=types.Type.OBJECT,
-                    properties={},
+                    properties={
+                        "label": types.Schema(
+                            type=types.Type.STRING,
+                            description="Exact label string from [KNOWN OBJECTS].",
+                        ),
+                        "get_pose": types.Schema(
+                            type=types.Type.BOOLEAN,
+                            nullable=True,
+                            description="If true, also return 3D world-frame x, y, z coordinates.",
+                        ),
+                    },
+                    required=["label"],
                 ),
             ),
         ])

@@ -25,7 +25,7 @@ from std_msgs.msg import Empty, String
 
 from g1_agent_msgs.srv import Describe, ExecuteMotion
 
-from g1_agent_brain.high_level.memory import Memory, MemoryIO
+from g1_agent_brain.high_level.memory import Memory, MemoryIO, SlamMemoryStore
 from g1_agent_brain.high_level.planner import HighLevelPlanner
 from g1_agent_brain.low_level.executor import ActionExecutor
 from g1_agent_brain.low_level.low_level_agent import LowLevelAgent
@@ -33,6 +33,7 @@ from g1_agent_brain.low_level.monitor import Monitor
 from g1_agent_brain.harness.loop import AgentLoop
 from g1_agent_brain.harness.voice import RemoteVoiceListener, VoiceListener, _encode_wav_from_pcm16
 from g1_agent_brain.logger import DashboardServer
+from g1_agent_brain.perception.slam_detection_loop import SlamDetectionLoop
 
 logger = logging.getLogger(__name__)
 
@@ -170,7 +171,8 @@ class AgentNode(Node):
             )
 
         self._memory_io = MemoryIO(root="artifacts/memory")
-        self._memory = Memory(io=self._memory_io)
+        self._slam_store = SlamMemoryStore()
+        self._memory = Memory(io=self._memory_io, slam_store=self._slam_store)
 
         self._dashboard = DashboardServer(
             memory=self._memory,
@@ -231,6 +233,14 @@ class AgentNode(Node):
             self._hold_timer.cancel()
             self._hold_timer = None
 
+        slam_detection = SlamDetectionLoop(
+            store=self._slam_store,
+            memory=self._memory,
+            pixel_to_pose_fn=self.pixel_to_pose,
+            get_camera_frame_fn=self.get_camera_frame,
+            gemini_api_key=os.environ.get("GEMINI_API_KEY", ""),
+        )
+
         self._loop = AgentLoop(
             planner=self._planner,
             low_level=self._low_level,
@@ -240,6 +250,7 @@ class AgentNode(Node):
             listener=self._listener,
             memory=self._memory,
             dashboard=self._dashboard,
+            slam_detection=slam_detection,
             replan_interval=self._replan_interval,
         )
         self._loop.run()
@@ -358,6 +369,15 @@ class AgentNode(Node):
             else:
                 logger.warning("No response from backend %s", name)
         return (False, "No available backend")
+
+    def pixel_to_pose(self, px: int, py: int) -> dict:
+        """Convert a 2D pixel point to a 3D pose in the SLAM map frame.
+
+        TODO: confirm service name pixel_to_pose — requires double check.
+        TODO: implement ROS 2 service call to pixel_to_pose service.
+        Returns {x, y, z} in the map frame.
+        """
+        return {"x": 0.0, "y": 0.0, "z": 0.0}
 
     def speak(self, text: str) -> float:
         try:

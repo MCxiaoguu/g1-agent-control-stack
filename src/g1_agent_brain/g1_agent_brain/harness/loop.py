@@ -12,11 +12,14 @@ Memory is the shared coordination surface. Both threads read/write it
 via the thread-safe Memory API.
 """
 
+import json
 import logging
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Callable
+
+from google.genai import types
 
 from g1_agent_brain.high_level.memory import Memory
 from g1_agent_brain.high_level.planner import HighLevelPlanner
@@ -26,6 +29,8 @@ from g1_agent_brain.low_level.low_level_agent import LowLevelAgent
 from g1_agent_brain.logger import DashboardServer
 
 logger = logging.getLogger(__name__)
+
+_MAX_QUERY_TURNS = 5
 
 
 class AgentLoop:
@@ -40,6 +45,7 @@ class AgentLoop:
         listener,
         memory: Memory,
         dashboard: DashboardServer,
+        slam_detection=None,
         replan_interval: float = 5.0,
         voice_poll_interval: float = 0.1,
     ):
@@ -51,6 +57,7 @@ class AgentLoop:
         self._listener = listener
         self._memory = memory
         self._dashboard = dashboard
+        self._slam_detection = slam_detection
         self._replan_interval = replan_interval
         self._voice_poll_interval = voice_poll_interval
         self._shutdown = False
@@ -61,6 +68,8 @@ class AgentLoop:
 
     def run(self) -> None:
         logger.info("AgentLoop starting (high-level + low-level threads)")
+        if self._slam_detection is not None:
+            self._slam_detection.start()
         threading.Thread(target=self._low_level_loop, daemon=True, name="low-level").start()
         threading.Thread(target=self._high_level_loop, daemon=True, name="high-level").start()
 
@@ -69,6 +78,8 @@ class AgentLoop:
         self._replan_now.set()
         self._executor.stop()
         self._planner_pool.shutdown(wait=False)
+        if self._slam_detection is not None:
+            self._slam_detection.stop()
 
     # --- high-level thread ---
 
@@ -104,7 +115,7 @@ class AgentLoop:
             return
 
         result, gen = future.result()
-        if not self._is_current_generation(gen):
+        if result is None or not self._is_current_generation(gen):
             return
 
         self._apply_plan_result(result)
@@ -127,7 +138,7 @@ class AgentLoop:
                         future = self._submit_planner_call(newer_audio, self._get_camera_frame())
                 if not self._shutdown:
                     result, gen = future.result()
-                    if self._is_current_generation(gen):
+                    if result is not None and self._is_current_generation(gen):
                         self._apply_plan_result(result)
                 break
             time.sleep(self._voice_poll_interval)
@@ -142,19 +153,95 @@ class AgentLoop:
         with self._gen_lock:
             self._generation += 1
             gen = self._generation
+
         def call():
-            result = self._planner.get_plan(
+            return self._run_planner_turns(
                 memory_text=memory_text,
                 audio_bytes=audio_bytes,
                 conversation=conversation,
                 frame=frame,
-            )
-            logger.info("[PLANNER] result  subtask=%s  speech=%s  user_said=%s",
-                        result.subtask.description if result.subtask else None,
-                        repr(result.speech[:60]) if result.speech else None,
-                        repr(result.user_said[:60]) if result.user_said else None)
-            return result, gen
+                gen=gen,
+            ), gen
+
         return self._planner_pool.submit(call)
+
+    def _run_planner_turns(
+        self,
+        memory_text: str,
+        audio_bytes: bytes,
+        conversation: list[dict],
+        frame,
+        gen: int,
+    ) -> PlanResult | None:
+        """Multi-turn loop: resolve query_object calls, then accept plan call."""
+        extra_contents: list[types.Content] = []
+
+        for turn in range(_MAX_QUERY_TURNS):
+            if not self._is_current_generation(gen):
+                logger.info("[PLANNER] generation invalidated at turn %d, aborting", turn)
+                return None
+
+            fn_name, args = self._planner.get_plan(
+                memory_text=memory_text,
+                audio_bytes=audio_bytes,
+                conversation=conversation,
+                frame=frame,
+                extra_contents=extra_contents if extra_contents else None,
+            )
+
+            if fn_name == "query_object":
+                label = args.get("label", "")
+                get_pose = bool(args.get("get_pose", False))
+                result = self._resolve_query_object(label, get_pose)
+                logger.info("[PLANNER] query_object('%s', get_pose=%s) → %s",
+                            label, get_pose, result)
+
+                # Append model's function call and our function response
+                extra_contents.append(types.Content(
+                    role="model",
+                    parts=[types.Part(function_call=types.FunctionCall(
+                        name="query_object", args=args
+                    ))],
+                ))
+                extra_contents.append(types.Content(
+                    role="user",
+                    parts=[types.Part(function_response=types.FunctionResponse(
+                        name="query_object",
+                        response={"result": result},
+                    ))],
+                ))
+                continue
+
+            if fn_name == "plan":
+                subtask = None
+                if args.get("subtask"):
+                    st = args["subtask"]
+                    subtask = Subtask(
+                        description=st.get("description", ""),
+                        completion_hint=st.get("completion_hint", ""),
+                    )
+                result = PlanResult(
+                    subtask=subtask,
+                    speech=args.get("speech"),
+                    objective=args.get("objective"),
+                    user_said=args.get("user_said"),
+                )
+                logger.info("[PLANNER] result  subtask=%s  speech=%s  user_said=%s",
+                            result.subtask.description if result.subtask else None,
+                            repr(result.speech[:60]) if result.speech else None,
+                            repr(result.user_said[:60]) if result.user_said else None)
+                return result
+
+            logger.warning("[PLANNER] unexpected function call: %s", fn_name)
+            break
+
+        raise ValueError(f"Planner did not call plan() within {_MAX_QUERY_TURNS} turns")
+
+    def _resolve_query_object(self, label: str, get_pose: bool) -> dict | None:
+        """Look up label in SlamMemoryStore. Returns None if not found."""
+        if self._memory.slam_store is None:
+            return None
+        return self._memory.slam_store.query(label, get_pose=get_pose)
 
     def _invalidate_generation(self) -> None:
         with self._gen_lock:
