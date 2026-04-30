@@ -410,7 +410,7 @@ class MemoryIO:
                 self._write_subtasks(memory)
             elif part == "action_history":
                 self._write_action_history(memory)
-            elif part == "slam":
+            elif part in ("slam", "slam_store"):
                 self._write_slam(memory)
             elif part == "conversation":
                 self._write_conversation(memory)
@@ -521,18 +521,35 @@ class MemoryIO:
         (self._root / "MEMORY.md").write_text("\n".join(lines))
 
     def _write_slam(self, memory: Memory) -> None:
+        lines = ["# SLAM"]
+
         if memory._slam:
             s = memory._slam
-            lines = [
-                "# SLAM Position",
+            lines += [
+                "",
+                "## Robot Pose",
                 "",
                 f"- **x:** {s.x:.2f}",
                 f"- **y:** {s.y:.2f}",
                 f"- **yaw:** {s.yaw:.1f}",
                 f"- **map:** {s.map_summary}",
-                "",
             ]
-            (self._root / "slam.md").write_text("\n".join(lines))
+
+        if memory.slam_store is not None:
+            entries = memory.slam_store.get_known_objects_for_prompt()
+            if entries:
+                lines += [
+                    "",
+                    "## Objects",
+                    "",
+                    "| Label | x | y | z |",
+                    "|-------|---|---|---|",
+                ]
+                for e in entries:
+                    lines.append(f"| {e['label']} | {e['x']:.2f} | {e['y']:.2f} | {e['z']:.2f} |")
+
+        lines.append("")
+        (self._root / "slam.md").write_text("\n".join(lines))
 
     def _write_conversation(self, memory: Memory) -> None:
         lines = ["# Conversation History", ""]
