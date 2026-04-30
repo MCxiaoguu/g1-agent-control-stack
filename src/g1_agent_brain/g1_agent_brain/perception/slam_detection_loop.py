@@ -26,6 +26,7 @@ from google import genai
 from google.genai import types
 
 from g1_agent_brain.high_level.memory import Memory, SlamMemoryStore
+from g1_agent_brain.perception.visual_embedder import VisualEmbedder
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +60,8 @@ class SlamDetectionLoop:
     for back-to-back calls with no artificial delay.
     """
 
+    CROP_SIZE = 64
+
     def __init__(
         self,
         store: SlamMemoryStore,
@@ -66,6 +69,7 @@ class SlamDetectionLoop:
         pixel_to_pose_fn,
         get_camera_frame_fn,
         gemini_api_key: str,
+        embedder: VisualEmbedder | None = None,
         detection_interval: float = 0.0,
         model: str = "gemini-robotics-er-1.6-preview",
     ):
@@ -74,6 +78,7 @@ class SlamDetectionLoop:
         self._pixel_to_pose = pixel_to_pose_fn
         self._get_camera_frame = get_camera_frame_fn
         self._client = genai.Client(api_key=gemini_api_key)
+        self._embedder = embedder
         self._model = model
         self._detection_interval = detection_interval
         self._shutdown = threading.Event()
@@ -143,6 +148,8 @@ class SlamDetectionLoop:
         if not detections:
             return
 
+        valid = []
+        crops = []
         for det in detections:
             point = det.get("point")
             label = det.get("label", "").strip()
@@ -160,7 +167,15 @@ class SlamDetectionLoop:
             except Exception:
                 continue
 
-            # x, y, z are in the SLAM map frame (returned by pixel_to_pose service)
+            valid.append((label, pose, pin))
+            if self._embedder is not None:
+                crops.append(self._crop_around(resized, px, py))
+
+        embeddings = (
+            self._embedder.embed_crops(crops) if self._embedder and crops else [None] * len(valid)
+        )
+
+        for (label, pose, pin), emb in zip(valid, embeddings):
             self._store.upsert(
                 label=label,
                 x=pose["x"],
@@ -168,11 +183,22 @@ class SlamDetectionLoop:
                 z=pose["z"],
                 description=label,
                 pin=pin,
+                embedding=emb,
             )
             logger.debug("Upserted '%s' pin=%s at (%.2f, %.2f, %.2f)",
                          label, pin, pose["x"], pose["y"], pose["z"])
 
         self._memory.notify_slam_store_updated()
+
+    def _crop_around(self, image: np.ndarray, cx: int, cy: int) -> np.ndarray:
+        """Extract a square crop centered at (cx, cy), clamped to image bounds."""
+        h, w = image.shape[:2]
+        half = self.CROP_SIZE // 2
+        x1 = max(0, cx - half)
+        y1 = max(0, cy - half)
+        x2 = min(w, cx + half)
+        y2 = min(h, cy + half)
+        return image[y1:y2, x1:x2]
 
     def _parse_response(self, text: str) -> list[dict]:
         if not text:
