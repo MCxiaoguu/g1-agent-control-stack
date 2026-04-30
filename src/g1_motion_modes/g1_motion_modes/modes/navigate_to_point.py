@@ -16,19 +16,19 @@ from g1_motion_modes.base import MotionModeBase
 class NavigateToPoint(MotionModeBase):
 
     name = "navigate_to_point"
-    description = "Navigate the robot to a point visible in the camera image."
+    description = "Navigate the robot to a pose visible in the camera image."
     parameter_schema = {
         "type": "object",
         "properties": {
             "x": {"type": "integer", "description": "Pixel x coordinate in camera image"},
             "y": {"type": "integer", "description": "Pixel y coordinate in camera image"},
-            "angle": {"type": "number", "description": "Direction angle in degrees (0=up, clockwise). Optional."},
+            "angle": {"type": "number", "description": "Direction angle in degrees (0=up, clockwise). This is used for the angle of the pose you want to be in when you arrive at the point"},
         },
         "required": ["x", "y"],
     }
     tool_spec = {
         "name": "navigate_to_point",
-        "description": "Navigate the robot to a point visible in the camera image. Specify pixel coordinates and optionally a facing direction.",
+        "description": "Navigate the robot to a point visible in the camera image. Specify pixel coordinates and the direction you want to face (using angle).",
         "input_schema": parameter_schema,
     }
 

@@ -26,7 +26,9 @@ from rclpy.qos import QoSProfile
 from sensor_msgs.msg import Image
 from std_msgs.msg import Empty, String
 
-from g1_agent_msgs.srv import Describe, ExecuteMotion, ProjectPixel
+from g1_agent_msgs.msg import MotionModeList, MotionModeStatus
+from g1_agent_msgs.srv import ActivateMode, ProjectPixel
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 
 from g1_agent_brain.high_level.memory import Memory, MemoryIO, SlamMemoryStore, SlamSnapshot
 from g1_agent_brain.high_level.planner import HighLevelPlanner
@@ -198,15 +200,34 @@ class AgentNode(Node):
         self._tf_listener = tf2_ros.TransformListener(self._tf_buffer, self)
         self.create_timer(1.0, self._update_robot_pose)
 
-        self._backend_clients: dict[str, rclpy.client.Client] = {}
-        available_actions = self._discover_backends()
+        self._available_modes = None
+        self._mode_status = None
+        transient_qos = QoSProfile(
+            depth=1,
+            durability=DurabilityPolicy.TRANSIENT_LOCAL,
+            reliability=ReliabilityPolicy.RELIABLE,
+        )
+        reliable_qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
+        self.create_subscription(
+            MotionModeList, "/motion_mode_manager/available_modes",
+            self._cb_available_modes, transient_qos,
+        )
+        self.create_subscription(
+            MotionModeStatus, "/motion_mode_manager/status",
+            self._cb_mode_status, reliable_qos,
+        )
+        self._activate_client = self.create_client(
+            ActivateMode, "/motion_mode_manager/activate_mode"
+        )
+
+        mode_infos = self._wait_for_modes()
 
         self._planner = HighLevelPlanner(gemini_api_key=gemini_key, model=model)
         self._planner.initialize()
         self.get_logger().info("High-level planner initialized")
 
         self._low_level = LowLevelAgent(gemini_api_key=gemini_key, model=model)
-        self._low_level.initialize(available_actions=available_actions)
+        self._low_level.initialize(mode_infos=mode_infos)
         self.get_logger().info("Low-level agent initialized")
 
         if voice_mode == "remote":
@@ -224,13 +245,12 @@ class AgentNode(Node):
 
         self._monitor = Monitor()
         self._executor = ActionExecutor(
-            service_call_fn=self._execute_motion,
+            service_call_fn=self._activate_mode,
             monitor=self._monitor,
         )
 
         self._replan_interval = replan_interval
         self._loop: AgentLoop | None = None
-        self._hold_timer: rclpy.timer.Timer | None = None
 
         self.create_subscription(Empty, '~/start', self._start_callback, 1)
         self.create_subscription(Empty, '~/stop', self._stop_callback, 1)
@@ -241,10 +261,6 @@ class AgentNode(Node):
         if self._loop is not None:
             self.get_logger().warn("Agent already running")
             return
-
-        if self._hold_timer is not None:
-            self._hold_timer.cancel()
-            self._hold_timer = None
 
         slam_detection = SlamDetectionLoop(
             store=self._slam_store,
@@ -276,12 +292,8 @@ class AgentNode(Node):
 
         self._loop.stop()
         self._loop = None
-        self._execute_motion("stop", "{}")
-        self._hold_timer = self.create_timer(0.05, self._hold_callback)
-        self.get_logger().info("Agent loop STOPPED — holding position")
-
-    def _hold_callback(self):
-        self._execute_motion("stop", "{}")
+        self._activate_mode("no_op", "{}")
+        self.get_logger().info("Agent loop STOPPED")
 
     def _user_input_callback(self, msg: String):
         text = msg.data.strip()
@@ -311,77 +323,46 @@ class AgentNode(Node):
         self.get_logger().warn("Camera frame timeout after %.1fs" % timeout)
         return None
 
-    def _discover_backends(self) -> list[tuple[str, str]]:
-        all_actions: list[tuple[str, str]] = []
+    def _cb_available_modes(self, msg: MotionModeList):
+        self._available_modes = msg
+        mode_names = [m.name for m in msg.modes if m.available]
+        self.get_logger().info("Available modes updated: %s" % mode_names)
 
-        service_names_and_types = self.get_service_names_and_types()
-        describe_services = [
-            (name, types) for name, types in service_names_and_types
-            if name.endswith('/describe')
-            and 'g1_agent_msgs/srv/Describe' in types
+    def _cb_mode_status(self, msg: MotionModeStatus):
+        self._mode_status = msg
+
+    def _wait_for_modes(self) -> list[dict]:
+        self.get_logger().info("Waiting for motion modes...")
+        deadline = time.monotonic() + 10.0
+        while self._available_modes is None and time.monotonic() < deadline:
+            rclpy.spin_once(self, timeout_sec=0.5)
+        if self._available_modes is None:
+            self.get_logger().warn("No motion modes received after 10s — starting with empty mode list")
+            return []
+        return [
+            {
+                "name": m.name,
+                "description": m.description,
+                "tool_spec_json": m.tool_spec_json,
+                "available": m.available,
+            }
+            for m in self._available_modes.modes
         ]
 
-        if not describe_services:
-            self.get_logger().warn("No ~/describe services found, retrying in 5s...")
-            time.sleep(5.0)
-            service_names_and_types = self.get_service_names_and_types()
-            describe_services = [
-                (name, types) for name, types in service_names_and_types
-                if name.endswith('/describe')
-                and 'g1_agent_msgs/srv/Describe' in types
-            ]
-
-        for service_name, _ in describe_services:
-            client = self.create_client(Describe, service_name)
-            if not client.wait_for_service(timeout_sec=5.0):
-                self.get_logger().warn("Timeout waiting for %s" % service_name)
-                continue
-
-            request = Describe.Request()
-            future = client.call_async(request)
-            rclpy.spin_until_future_complete(self, future, timeout_sec=5.0)
-
-            if future.result() is None:
-                self.get_logger().warn("No response from %s" % service_name)
-                continue
-
+    def _activate_mode(self, mode_name: str, parameters_json: str) -> tuple[bool, str]:
+        if not self._activate_client.service_is_ready():
+            return (False, "activate_mode service not ready")
+        req = ActivateMode.Request()
+        req.mode_name = mode_name
+        req.parameters_json = parameters_json
+        future = self._activate_client.call_async(req)
+        deadline = time.monotonic() + 5.0
+        while not future.done() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        if future.done() and future.result() is not None:
             resp = future.result()
-            self.get_logger().info(
-                "Discovered backend: %s (%d actions)" % (resp.name, len(resp.actions))
-            )
-
-            execute_service = service_name.replace('/describe', '/execute')
-            execute_client = self.create_client(ExecuteMotion, execute_service)
-            if execute_client.wait_for_service(timeout_sec=5.0):
-                self._backend_clients[resp.name] = execute_client
-            else:
-                self.get_logger().warn("No ~/execute for %s" % resp.name)
-                continue
-
-            for action, desc in zip(resp.actions, resp.action_descriptions):
-                all_actions.append((action, desc))
-
-        self.get_logger().info("Discovery: %d actions from %d backends" % (
-            len(all_actions), len(self._backend_clients)))
-        return all_actions
-
-    def _execute_motion(self, action: str, parameters_json: str) -> tuple[bool, str]:
-        for name, client in self._backend_clients.items():
-            if not client.service_is_ready():
-                continue
-            request = ExecuteMotion.Request()
-            request.action = action
-            request.parameters_json = parameters_json
-            future = client.call_async(request)
-            deadline = time.monotonic() + 5.0
-            while not future.done() and time.monotonic() < deadline:
-                time.sleep(0.01)
-            if future.done() and future.result() is not None:
-                resp = future.result()
-                return (resp.success, resp.message)
-            else:
-                logger.warning("No response from backend %s", name)
-        return (False, "No available backend")
+            return (resp.success, resp.message)
+        return (False, "activate_mode timed out")
 
     def pixel_to_pose(self, px: int, py: int, timeout: float = 1.0) -> dict:
         """Project a pixel to a 3D point in the map frame via ProjectPixel service.

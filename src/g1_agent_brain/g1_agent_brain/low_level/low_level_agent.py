@@ -11,7 +11,7 @@ logger = logging.getLogger(__name__)
 
 
 class LowLevelAgent:
-    """Picks atomic motion commands to execute a subtask from the high-level planner."""
+    """Picks motion modes to execute a subtask from the high-level planner."""
 
     def __init__(self, gemini_api_key: str, model: str = "gemini-robotics-er-1.6-preview"):
         self._api_key = gemini_api_key
@@ -19,24 +19,20 @@ class LowLevelAgent:
         self._client = None
         self._config = None
 
-    def initialize(self, available_actions: list[tuple[str, str]] | None = None) -> None:
+    def initialize(self, mode_infos: list[dict] | None = None) -> None:
         self._client = genai.Client(api_key=self._api_key)
-        if available_actions is None:
-            available_actions = [
-                ("stop", "Stop all movement"),
-                ("walk", "Walk forward"),
-                ("rotate_left", "Rotate left"),
-                ("rotate_right", "Rotate right"),
-            ]
+        if mode_infos is None:
+            mode_infos = []
         self._config = types.GenerateContentConfig(
             system_instruction=prompts_low.SYSTEM_PROMPT,
-            tools=prompts_low.build_tools(available_actions),
+            tools=prompts_low.build_tools(mode_infos),
             tool_config=types.ToolConfig(
                 function_calling_config=types.FunctionCallingConfig(mode="ANY"),
             ),
         )
-        logger.info("LowLevelAgent initialized with model %s (actions: %s)",
-                     self._model_name, [a[0] for a in available_actions])
+        mode_names = [m["name"] for m in mode_infos if m.get("available")]
+        logger.info("LowLevelAgent initialized with model %s (modes: %s)",
+                     self._model_name, mode_names)
 
     def get_action(
         self,
@@ -44,9 +40,9 @@ class LowLevelAgent:
         frame: np.ndarray | None,
         memory_text: str,
     ) -> dict[str, Any]:
-        """Decide next motion given a subtask, camera frame, and memory.
+        """Decide next mode given a subtask, camera frame, and memory.
 
-        Returns dict with keys: motion (str), done (bool).
+        Returns dict with keys: mode (str), params (dict), done (bool).
         """
         parts = prompts_low.build_prompt(
             subtask=subtask,
@@ -61,10 +57,13 @@ class LowLevelAgent:
         )
 
         for part in response.candidates[0].content.parts:
-            if part.function_call and part.function_call.name == "act":
-                args = dict(part.function_call.args)
-                return {
-                    "motion": args["motion"],
-                    "done": bool(args["done"]),
-                }
-        raise ValueError("No act() call in Gemini response")
+            if part.function_call:
+                fn_name = part.function_call.name
+                args = dict(part.function_call.args) if part.function_call.args else {}
+
+                if fn_name == "done":
+                    return {"mode": "no_op", "params": {}, "done": True}
+
+                return {"mode": fn_name, "params": args, "done": False}
+
+        raise ValueError("No tool call in Gemini response")

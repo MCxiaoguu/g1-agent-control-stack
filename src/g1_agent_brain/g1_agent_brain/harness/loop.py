@@ -312,16 +312,21 @@ class AgentLoop:
         if current is None or current is not subtask:
             return
 
-        motion = result["motion"]
-        self._executor.submit_motion(motion)
+        if result.get("done"):
+            self._executor.submit_motion("no_op")
+            self._memory.update("action", ("done", "success"))
+            self._memory.update("subtask_finish", "done")
+            self._memory.update("status", "idle")
+            self._push_dashboard(motion="done", speech=None)
+            self._replan_now.set()
+            return
+
+        mode = result["mode"]
+        params = result.get("params", {})
+        self._executor.submit_motion(mode, params)
         active = self._executor.get_active_motion()
         self._memory.update("action", (active, "success"))
         self._push_dashboard(motion=active, speech=None)
-
-        if result.get("done"):
-            self._memory.update("subtask_finish", "done")
-            self._memory.update("status", "idle")
-            self._replan_now.set()
 
     # --- shared helpers ---
 
