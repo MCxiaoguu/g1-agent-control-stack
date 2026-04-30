@@ -173,19 +173,48 @@ class Nav2Point(Node):
             dist_goal = math.hypot(self.path[-1][0] - self.x, self.path[-1][1] - self.y)
 
             yaw_close = True
+            goal_yaw_err = 0.0
             if self.goal_yaw is not None:
                 goal_yaw_err = wrap_angle(self.goal_yaw - self.yaw)
                 yaw_close = abs(goal_yaw_err) <= self.goal_yaw_tol
 
-            if dist_goal <= self.goal_tol and yaw_close:
-                joy = Joy()
-                joy.header.stamp = self.get_clock().now().to_msg()
-                joy.axes = [0.0] * 8
-                joy.buttons = [0] * 14
-                self.pub_joy.publish(joy)
-                self.goal_reached = True
-                self.get_logger().info('Goal reached.')
-                return
+            self.get_logger().info(
+                f'dist={dist_goal:.2f} yaw={math.degrees(self.yaw):.0f}° '
+                f'goal_yaw={math.degrees(self.goal_yaw):.0f}° '
+                f'yaw_err={math.degrees(goal_yaw_err):.0f}° '
+                f'pos_tol={self.goal_tol} yaw_tol={math.degrees(self.goal_yaw_tol):.0f}°'
+                if self.goal_yaw is not None else
+                f'dist={dist_goal:.2f} yaw={math.degrees(self.yaw):.0f}° goal_yaw=None',
+                throttle_duration_sec=1.0,
+            )
+
+            if dist_goal <= self.goal_tol:
+                if yaw_close:
+                    joy = Joy()
+                    joy.header.stamp = self.get_clock().now().to_msg()
+                    joy.axes = [0.0] * 8
+                    joy.buttons = [0] * 14
+                    self.pub_joy.publish(joy)
+                    self.goal_reached = True
+                    self.get_logger().info('Goal reached — position and yaw OK.')
+                    return
+
+                if self.goal_yaw is not None:
+                    wz = max(-self.wz_lim, min(self.wz_lim, self.yaw_kp * goal_yaw_err))
+                    self.get_logger().info(
+                        f'Rotating in place: yaw_err={math.degrees(goal_yaw_err):.0f}° wz={wz:.2f}',
+                        throttle_duration_sec=1.0,
+                    )
+                    axes = [0.0] * 8
+                    buttons = [0] * 14
+                    axes[2] = max(-1.0, min(1.0, -wz / self.wz_lim))
+                    buttons[8] = 1
+                    joy = Joy()
+                    joy.header.stamp = self.get_clock().now().to_msg()
+                    joy.axes = axes
+                    joy.buttons = buttons
+                    self.pub_joy.publish(joy)
+                    return
 
             target = self._find_target_point()
             if target is None:

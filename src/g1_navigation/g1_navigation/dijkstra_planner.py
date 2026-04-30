@@ -72,13 +72,14 @@ class DijkstraPlanner(Node):
         self.declare_parameter('path_republish_rate',1.0)
         self.last_path_pts=None
         self.last_path_frame=None
+        self.last_goal_yaw=None
         republish_rate=float(self.get_parameter('path_republish_rate').value)
         if republish_rate>0.0:
             self.create_timer(1.0/republish_rate,self.republish_path)
 
     def republish_path(self):
         if self.last_path_pts is not None:
-            self.publish_path(self.last_path_pts,self.last_path_frame)
+            self.publish_path(self.last_path_pts,self.last_path_frame,goal_yaw=self.last_goal_yaw)
 
     def cb_map(self,msg):
         self.map=msg
@@ -108,25 +109,28 @@ class DijkstraPlanner(Node):
             self.get_logger().warn("No odom pose yet.")
             return
         gx=float(msg.pose.position.x); gy=float(msg.pose.position.y)
+        q=msg.pose.orientation
+        siny=2*(q.w*q.z+q.x*q.y); cosy=1-2*(q.y*q.y+q.z*q.z)
+        goal_yaw=math.atan2(siny,cosy)
         if self.map is None:
-            self.publish_path(self.line_points(self.px,self.py,gx,gy,msg.header.frame_id or 'map'),msg.header.frame_id or 'map')
+            self.publish_path(self.line_points(self.px,self.py,gx,gy,msg.header.frame_id or 'map'),msg.header.frame_id or 'map',goal_yaw=goal_yaw)
             return
         sx,sy=self.world_to_grid(self.px,self.py)
         gx_i,gy_i=self.world_to_grid(gx,gy)
         if not self.in_bounds(sx,sy) or not self.in_bounds(gx_i,gy_i):
-            self.publish_path(self.line_points(self.px,self.py,gx,gy,self.map_frame),self.map_frame); return
+            self.publish_path(self.line_points(self.px,self.py,gx,gy,self.map_frame),self.map_frame,goal_yaw=goal_yaw); return
         if self.is_occ(sx,sy) or self.is_occ(gx_i,gy_i):
-            self.publish_path(self.line_points(self.px,self.py,gx,gy,self.map_frame),self.map_frame); return
+            self.publish_path(self.line_points(self.px,self.py,gx,gy,self.map_frame),self.map_frame,goal_yaw=goal_yaw); return
         path_idx=self.dijkstra((sx,sy,self.pyaw),(gx_i,gy_i))
         if not path_idx:
-            self.publish_path(self.line_points(self.px,self.py,gx,gy,self.map_frame),self.map_frame); return
+            self.publish_path(self.line_points(self.px,self.py,gx,gy,self.map_frame),self.map_frame,goal_yaw=goal_yaw); return
         pts=[self.grid_to_world(ix,iy) for ix,iy in path_idx]
         pts=self.simplify_spacing(pts,float(self.get_parameter('simplify_min_dist').value))
         if self.get_parameter('shortcut_enable').value:
             pts=self.shortcut_path(pts)
         if self.get_parameter('smooth_enable').value:
             pts=_catmull_rom_centripetal(pts,int(self.get_parameter('smooth_samples_per_segment').value),bool(self.get_parameter('smooth_closed').value))
-        self.publish_path(pts,self.map_frame)
+        self.publish_path(pts,self.map_frame,goal_yaw=goal_yaw)
 
     def world_to_grid(self,x,y):
         return int(math.floor((x-self.ox)/self.res)), int(math.floor((y-self.oy)/self.res))
@@ -175,9 +179,11 @@ class DijkstraPlanner(Node):
         path.reverse()
         return path
 
-    def publish_path(self,pts,frame_id):
+    def publish_path(self,pts,frame_id,goal_yaw=None):
         self.last_path_pts=pts
         self.last_path_frame=frame_id
+        if goal_yaw is not None:
+            self.last_goal_yaw=goal_yaw
         path=Path()
         path.header=Header()
         path.header.stamp=self.get_clock().now().to_msg()
@@ -188,13 +194,15 @@ class DijkstraPlanner(Node):
             p=PoseStamped()
             p.header=path.header
             p.pose.position.x=x; p.pose.position.y=y
-            if i < len(pts)-1:
+            if i == len(pts)-1 and goal_yaw is not None:
+                yaw=goal_yaw
+            elif i < len(pts)-1:
                 nx,ny=pts[i+1]
                 yaw=math.atan2(ny-y,nx-x)
+                alpha=0.3
+                yaw=prev_yaw+alpha*math.atan2(math.sin(yaw-prev_yaw),math.cos(yaw-prev_yaw))
             else:
                 yaw=prev_yaw
-            alpha=0.3
-            yaw=prev_yaw+alpha*math.atan2(math.sin(yaw-prev_yaw),math.cos(yaw-prev_yaw))
             prev_yaw=yaw
             p.pose.orientation.z=math.sin(yaw/2.0)
             p.pose.orientation.w=math.cos(yaw/2.0)

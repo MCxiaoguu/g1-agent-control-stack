@@ -2,10 +2,5 @@ pixel_to_pose:
   ros__parameters:
     camera_info_topic: "/camera/camera/color/camera_info"
     depth_image_topic: "/camera/camera/aligned_depth_to_color/image_raw"
-    command_topic: "/pixel_to_pose/command"
-    marker_topic: "/pixel_to_pose/marker"
     target_frame: "map"
-    marker_arrow_length: 0.5
-    marker_shaft_diameter: 0.08
-    marker_head_diameter: 0.08
     tf_timeout_sec: 0.5

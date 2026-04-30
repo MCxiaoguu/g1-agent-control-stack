@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Projects a pixel coordinate + angle from the camera image into a 3D pose in the map frame."""
+"""ROS service that projects a pixel coordinate into a 3D pose/point in the map frame."""
 
 import math
 
@@ -7,13 +7,13 @@ import numpy as np
 import rclpy
 import tf2_geometry_msgs  # noqa: F401 — registers PointStamped/Vector3Stamped transforms
 import tf2_ros
-from geometry_msgs.msg import PointStamped, Vector3Stamped
+from g1_agent_msgs.srv import ProjectPixel
+from geometry_msgs.msg import PointStamped, PoseStamped, Vector3Stamped
 from rclpy.duration import Duration
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo, Image
-from std_msgs.msg import ColorRGBA, Header
-from visualization_msgs.msg import Marker
+from std_msgs.msg import Header
 
 
 DEPTH_ENCODING_SCALES = {
@@ -30,22 +30,12 @@ class PixelToPose(Node):
 
         self.declare_parameter("camera_info_topic", "/camera/camera/color/camera_info")
         self.declare_parameter("depth_image_topic", "/camera/camera/aligned_depth_to_color/image_raw")
-        self.declare_parameter("command_topic", "/pixel_to_pose/command")
-        self.declare_parameter("marker_topic", "/pixel_to_pose/marker")
         self.declare_parameter("target_frame", "map")
-        self.declare_parameter("marker_arrow_length", 0.5)
-        self.declare_parameter("marker_shaft_diameter", 0.08)
-        self.declare_parameter("marker_head_diameter", 0.08)
         self.declare_parameter("tf_timeout_sec", 0.5)
 
         camera_info_topic = self.get_parameter("camera_info_topic").value
         depth_image_topic = self.get_parameter("depth_image_topic").value
-        command_topic = self.get_parameter("command_topic").value
-        marker_topic = self.get_parameter("marker_topic").value
         self._target_frame = self.get_parameter("target_frame").value
-        self._arrow_length = self.get_parameter("marker_arrow_length").value
-        self._shaft_diam = self.get_parameter("marker_shaft_diameter").value
-        self._head_diam = self.get_parameter("marker_head_diameter").value
         self._tf_timeout = self.get_parameter("tf_timeout_sec").value
 
         self._fx = self._fy = self._cx = self._cy = None
@@ -57,19 +47,11 @@ class PixelToPose(Node):
         self._tf_listener = tf2_ros.TransformListener(self._tf_buffer, self)
 
         qos = QoSProfile(depth=1)
-        sensor_qos = qos_profile_sensor_data
-
         self.create_subscription(CameraInfo, camera_info_topic, self._cb_camera_info, qos)
-        self.create_subscription(Image, depth_image_topic, self._cb_depth, sensor_qos)
-        self.create_subscription(Vector3Stamped, command_topic, self._cb_command, qos)
-        self._pub_marker = self.create_publisher(Marker, marker_topic, QoSProfile(depth=10))
+        self.create_subscription(Image, depth_image_topic, self._cb_depth, qos_profile_sensor_data)
+        self.create_service(ProjectPixel, "~/project_pixel", self._handle_project)
 
-        self._latest_marker = None
-        self.create_timer(0.1, self._publish_marker)
-
-        self.get_logger().info(
-            f"PixelToPose: command={command_topic}, marker={marker_topic}, target_frame={self._target_frame}"
-        )
+        self.get_logger().info(f"PixelToPose service ready: target_frame={self._target_frame}")
 
     def _cb_camera_info(self, msg: CameraInfo):
         if self._fx is not None:
@@ -94,27 +76,30 @@ class PixelToPose(Node):
         dtype = np.float32 if encoding == "32FC1" else np.uint16
         self._depth_image = np.frombuffer(msg.data, dtype=dtype).reshape(msg.height, msg.width)
 
-    def _cb_command(self, msg: Vector3Stamped):
-        u = int(msg.vector.x)
-        v = int(msg.vector.y)
-        angle_deg = msg.vector.z
+    def _handle_project(self, request, response):
+        u = request.u
+        v = request.v
 
         if self._fx is None:
-            self.get_logger().warn("No camera intrinsics yet — ignoring command")
-            return
+            response.success = False
+            response.message = "No camera intrinsics yet"
+            return response
         if self._depth_image is None:
-            self.get_logger().warn("No depth image yet — ignoring command")
-            return
+            response.success = False
+            response.message = "No depth image yet"
+            return response
 
         h, w = self._depth_image.shape[:2]
         if u < 0 or u >= w or v < 0 or v >= h:
-            self.get_logger().warn(f"Pixel ({u}, {v}) out of bounds ({w}x{h})")
-            return
+            response.success = False
+            response.message = f"Pixel ({u}, {v}) out of bounds ({w}x{h})"
+            return response
 
         depth_raw = float(self._depth_image[v, u])
         if depth_raw == 0.0:
-            self.get_logger().warn(f"No depth at pixel ({u}, {v})")
-            return
+            response.success = False
+            response.message = f"No depth at pixel ({u}, {v})"
+            return response
 
         z = depth_raw * self._depth_scale
         x_cam = (u - self._cx) * z / self._fx
@@ -129,55 +114,49 @@ class PixelToPose(Node):
         point_msg.point.y = y_cam
         point_msg.point.z = z
 
-        angle_rad = math.radians(angle_deg)
-        dir_msg = Vector3Stamped()
-        dir_msg.header = Header(stamp=latest, frame_id=self._camera_frame)
-        dir_msg.vector.x = math.sin(angle_rad)
-        dir_msg.vector.y = -math.cos(angle_rad)
-        dir_msg.vector.z = 0.0
-
         try:
             point_map = self._tf_buffer.transform(point_msg, self._target_frame, timeout=timeout)
-            dir_map = self._tf_buffer.transform(dir_msg, self._target_frame, timeout=timeout)
         except (tf2_ros.LookupException, tf2_ros.ConnectivityException, tf2_ros.ExtrapolationException) as e:
-            self.get_logger().warn(f"TF lookup failed: {e}")
-            return
+            response.success = False
+            response.message = f"TF lookup failed: {e}"
+            return response
 
-        yaw = math.atan2(dir_map.vector.y, dir_map.vector.x)
+        now = self.get_clock().now().to_msg()
+        response.point.header = Header(stamp=now, frame_id=self._target_frame)
+        response.point.point.x = point_map.point.x
+        response.point.point.y = point_map.point.y
+        response.point.point.z = point_map.point.z
 
-        m = Marker()
-        m.header.frame_id = self._target_frame
-        m.ns = "pixel_to_pose"
-        m.id = 0
-        m.type = Marker.ARROW
-        m.action = Marker.ADD
-        m.pose.position.x = point_map.point.x
-        m.pose.position.y = point_map.point.y
-        m.pose.position.z = 0.0
-        m.pose.orientation.z = math.sin(yaw * 0.5)
-        m.pose.orientation.w = math.cos(yaw * 0.5)
-        m.scale.x = self._arrow_length
-        m.scale.y = self._shaft_diam
-        m.scale.z = self._head_diam
-        m.color = ColorRGBA(r=0.0, g=1.0, b=0.3, a=0.9)
-        self._latest_marker = m
+        response.pose.header = Header(stamp=now, frame_id=self._target_frame)
+        response.pose.pose.position.x = point_map.point.x
+        response.pose.pose.position.y = point_map.point.y
+        response.pose.pose.position.z = 0.0
 
+        if request.has_angle:
+            angle_rad = math.radians(request.angle_deg)
+            dir_msg = Vector3Stamped()
+            dir_msg.header = Header(stamp=latest, frame_id=self._camera_frame)
+            dir_msg.vector.x = math.sin(angle_rad)
+            dir_msg.vector.y = -math.cos(angle_rad)
+            dir_msg.vector.z = 0.0
+            try:
+                dir_map = self._tf_buffer.transform(dir_msg, self._target_frame, timeout=timeout)
+            except (tf2_ros.LookupException, tf2_ros.ConnectivityException, tf2_ros.ExtrapolationException) as e:
+                response.success = False
+                response.message = f"TF direction lookup failed: {e}"
+                return response
+            yaw = math.atan2(dir_map.vector.y, dir_map.vector.x)
+            response.pose.pose.orientation.z = math.sin(yaw * 0.5)
+            response.pose.pose.orientation.w = math.cos(yaw * 0.5)
+        else:
+            response.pose.pose.orientation.w = 1.0
+
+        response.success = True
+        response.message = "ok"
         self.get_logger().info(
-            f"Projected pixel ({u},{v}) angle={angle_deg:.0f}° → map ({point_map.point.x:.2f}, "
-            f"{point_map.point.y:.2f}) yaw={math.degrees(yaw):.0f}°"
+            f"Projected pixel ({u},{v}) → map ({point_map.point.x:.2f}, {point_map.point.y:.2f})"
         )
-
-    def _publish_marker(self):
-        if self._latest_marker is None:
-            m = Marker()
-            m.header = Header(stamp=self.get_clock().now().to_msg(), frame_id=self._target_frame)
-            m.ns = "pixel_to_pose"
-            m.id = 0
-            m.action = Marker.DELETE
-            self._pub_marker.publish(m)
-            return
-        self._latest_marker.header.stamp = self.get_clock().now().to_msg()
-        self._pub_marker.publish(self._latest_marker)
+        return response
 
 
 def main(args=None):

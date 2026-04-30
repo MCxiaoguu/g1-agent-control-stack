@@ -43,6 +43,16 @@ def generate_launch_description():
         parameters=[params_file],
     )
 
+    pixel_to_pose_params = os.path.join(pkg_share, "config", "pixel_to_pose.yaml")
+
+    pixel_to_pose_node = Node(
+        package="g1_navigation",
+        executable="pixel_to_pose",
+        name="pixel_to_pose",
+        output="screen",
+        parameters=[pixel_to_pose_params],
+    )
+
     return LaunchDescription([
         wait_for_odom,
 
@@ -56,7 +66,7 @@ def generate_launch_description():
         RegisterEventHandler(
             OnProcessExit(
                 target_action=wait_for_map,
-                on_exit=[dijkstra_node, nav2point_node],
+                on_exit=[dijkstra_node, nav2point_node, pixel_to_pose_node],
             )
         ),
     ])

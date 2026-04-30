@@ -1,0 +1,5 @@
+<launch>
+  <node pkg="g1_motion_modes" exec="motion_mode_manager" name="motion_mode_manager" output="screen">
+    <param from="$(find-pkg-share g1_motion_modes)/config/manager.yaml"/>
+  </node>
+</launch>
