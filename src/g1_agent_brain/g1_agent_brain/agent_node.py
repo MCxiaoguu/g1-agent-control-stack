@@ -254,9 +254,9 @@ class AgentNode(Node):
         embedder = None
         if os.path.isfile(dinov2_path):
             embedder = VisualEmbedder(dinov2_path, use_cuda=dinov2_cuda)
-            self.get_logger().info("DINOv2 embedder loaded from %s", dinov2_path)
+            self.get_logger().info(f"DINOv2 embedder loaded from {dinov2_path}")
         else:
-            self.get_logger().warn("DINOv2 model not found at %s — running without visual dedup", dinov2_path)
+            self.get_logger().warn(f"DINOv2 model not found at {dinov2_path} — running without visual dedup")
 
         slam_detection = SlamDetectionLoop(
             store=self._slam_store,
