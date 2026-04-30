@@ -97,30 +97,37 @@ A new `SlamDetectionLoop` class runs as a daemon thread, independent of the plan
 - Model: `gemini-robotics-er-1.6-preview`
 - Recommended config: `temperature=1.0, thinking_budget=0` for detection tasks.
 
-### Detection cycle (runs every `detection_interval` seconds, default ~2.0s)
+### Detection cycle (minimum interval: `detection_interval` seconds, default 2.0s)
+
+The loop runs as fast as the LLM allows. `detection_interval` is a **floor**, not a fixed sleep — if the LLM call takes longer than the interval, the next cycle starts immediately. If it finishes faster, the loop sleeps only for the remaining time.
 
 ```
-1. Grab latest camera frame from RobotInterface
-2. Call Gemini Robotics with:
-     - camera frame (image/jpeg)
-     - current objective (from Memory)
-     - active subtask description (from Memory, if any)
-     - prompt instructs model to return:
-         [{"point": [y, x], "label": <context-fused label>, "pin": <bool>}]
-       where:
-         - label: rich, context-fused name e.g. "lab room door" or "red ball on table"
-           (model fuses visual observation + user context from objective/subtask)
-         - pin: true if this object is directly relevant to the active subtask
-           (model decides based on subtask text — no separate LLM call needed)
-3. For each detection result:
-     a. Convert [y, x] normalized point to pixel coords
-     b. Call ROS service (TODO: service name TBD) with pixel point
-        → receive 3D world-frame coordinate {x, y, z}
-     c. Upsert into SlamMemoryStore:
-          - If pin=True → set tier="current_interest" on upsert
-          - Otherwise → normal detail insert with label-keyed dedup
-4. Sleep for detection_interval
+loop forever:
+    t_start = now()
+    1. Grab latest camera frame from RobotInterface
+    2. Call Gemini Robotics with:
+         - camera frame (image/jpeg)
+         - current objective (from Memory)
+         - active subtask description (from Memory, if any)
+         - prompt instructs model to return:
+             [{"point": [y, x], "label": <context-fused label>, "pin": <bool>}]
+           where:
+             - label: rich, context-fused name e.g. "lab room door" or "red ball on table"
+               (model fuses visual observation + user context from objective/subtask)
+             - pin: true if this object is directly relevant to the active subtask
+               (model decides based on subtask text — no separate LLM call needed)
+    3. For each detection result:
+         a. Convert [y, x] normalized point to pixel coords
+         b. Call ROS service (TODO: service name TBD) with pixel point
+            → receive 3D world-frame coordinate {x, y, z}
+         c. Upsert into SlamMemoryStore:
+              - If pin=True → set tier="current_interest" on upsert
+              - Otherwise → normal detail insert with label-keyed dedup
+    elapsed = now() - t_start
+    sleep(max(0.0, detection_interval - elapsed))
 ```
+
+Set `detection_interval=0.0` to run fully back-to-back with no artificial delay.
 
 ### Prompt template (Section 2, step 2)
 
@@ -149,7 +156,7 @@ SlamDetectionLoop(
     memory: Memory,
     ros_bridge: RosBridge,
     gemini_client,
-    detection_interval: float = 2.0,
+    detection_interval: float = 0.0,  # 0.0 = back-to-back, >0 = minimum interval floor
     model: str = "gemini-robotics-er-1.6-preview",
 )
 ```
