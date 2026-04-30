@@ -47,7 +47,7 @@ If no objects are found, return [].
 
 
 class SlamDetectionLoop:
-    """Async daemon thread that keeps SlamMemoryStore updated from camera frames.
+    """Async thread that keeps SlamMemoryStore updated from camera frames.
 
     Timing: detection_interval is a floor. If the LLM call takes longer,
     the next cycle starts immediately. Set detection_interval=0.0 (default)
