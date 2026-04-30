@@ -310,22 +310,6 @@ class Memory:
                 lines = [f"  {r.motion} -> {r.outcome}" for r in self._action_history]
                 sections.append("[ACTION HISTORY]\n" + "\n".join(lines))
 
-            if self._slam:
-                s = self._slam
-                sections.append(
-                    f"[POSITION] x={s.x:.2f} y={s.y:.2f} yaw={s.yaw:.1f} | {s.map_summary}"
-                )
-
-            if self.slam_store is not None:
-                tiers = self.slam_store.get_labels_by_tier()
-                parts = []
-                for tier in ("current_interest", "detail", "coarse"):
-                    labels = tiers[tier]
-                    if labels:
-                        parts.append(f"  {tier}: {', '.join(labels)}")
-                if parts:
-                    sections.append("[KNOWN OBJECTS]\n" + "\n".join(parts))
-
             return "\n".join(sections)
 
     def apply_plan_result(self, result) -> None:
@@ -486,15 +470,6 @@ class MemoryIO:
         if memory._context:
             lines += ["## Context", "", memory._context, ""]
 
-        if memory._slam:
-            s = memory._slam
-            lines += [
-                "## Position",
-                "",
-                f"x={s.x:.2f}, y={s.y:.2f}, yaw={s.yaw:.1f} | {s.map_summary}",
-                "",
-            ]
-
         if memory._action_history:
             lines += [
                 "## Action History",
@@ -505,18 +480,6 @@ class MemoryIO:
             for r in memory._action_history:
                 lines.append(f"| {r.motion} | {r.outcome} |")
             lines.append("")
-
-        if memory.slam_store is not None:
-            tiers = memory.slam_store.get_labels_by_tier()
-            tier_lines = []
-            for tier in ("current_interest", "detail", "coarse"):
-                labels = tiers[tier]
-                if labels:
-                    tier_lines.append(f"  {tier}: {', '.join(labels)}")
-            if tier_lines:
-                lines += ["## Known Objects", ""]
-                lines += tier_lines
-                lines.append("")
 
         (self._root / "MEMORY.md").write_text("\n".join(lines))
 
