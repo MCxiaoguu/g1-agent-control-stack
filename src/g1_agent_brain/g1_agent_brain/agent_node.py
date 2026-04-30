@@ -10,6 +10,7 @@ Send user commands:
 
 import json
 import logging
+import math
 import os
 import socket
 import sys
@@ -19,6 +20,7 @@ import time
 import cv2
 import numpy as np
 import rclpy
+import tf2_ros
 from rclpy.node import Node
 from rclpy.qos import QoSProfile
 from sensor_msgs.msg import Image
@@ -26,7 +28,7 @@ from std_msgs.msg import Empty, String
 
 from g1_agent_msgs.srv import Describe, ExecuteMotion, ProjectPixel
 
-from g1_agent_brain.high_level.memory import Memory, MemoryIO, SlamMemoryStore
+from g1_agent_brain.high_level.memory import Memory, MemoryIO, SlamMemoryStore, SlamSnapshot
 from g1_agent_brain.high_level.planner import HighLevelPlanner
 from g1_agent_brain.low_level.executor import ActionExecutor
 from g1_agent_brain.low_level.low_level_agent import LowLevelAgent
@@ -191,6 +193,10 @@ class AgentNode(Node):
         self._pixel_to_pose_client = self.create_client(
             ProjectPixel, "/pixel_to_pose/project_pixel"
         )
+
+        self._tf_buffer = tf2_ros.Buffer()
+        self._tf_listener = tf2_ros.TransformListener(self._tf_buffer, self)
+        self.create_timer(1.0, self._update_robot_pose)
 
         self._backend_clients: dict[str, rclpy.client.Client] = {}
         available_actions = self._discover_backends()
@@ -404,6 +410,19 @@ class AgentNode(Node):
             "y": resp.point.point.y,
             "z": resp.point.point.z,
         }
+
+    def _update_robot_pose(self) -> None:
+        """Timer callback: look up map→pelvis TF and write SlamSnapshot into memory."""
+        try:
+            t = self._tf_buffer.lookup_transform("map", "pelvis", rclpy.time.Time())
+        except (tf2_ros.LookupException, tf2_ros.ConnectivityException, tf2_ros.ExtrapolationException):
+            return
+        pos = t.transform.translation
+        q = t.transform.rotation
+        yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        self._memory.update("slam", SlamSnapshot(
+            x=pos.x, y=pos.y, yaw=math.degrees(yaw), map_summary="",
+        ))
 
     def speak(self, text: str) -> float:
         try:

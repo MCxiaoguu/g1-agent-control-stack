@@ -79,7 +79,6 @@ class SlamMemoryStore:
                 entry.y = y
                 entry.z = z
                 entry.description = description
-                # pin=True always promotes; pin=False never demotes
                 if pin and entry.tier != "current_interest":
                     self._promote_to_interest(entry)
             else:
@@ -132,6 +131,14 @@ class SlamMemoryStore:
             for entry in self._entries.values():
                 result[entry.tier].append(entry.label)
             return result
+
+    def get_known_objects_for_prompt(self) -> list[dict]:
+        """Return label+coords snapshot for injection into the detection prompt."""
+        with self._lock:
+            return [
+                {"label": e.label, "x": round(e.x, 2), "y": round(e.y, 2), "z": round(e.z, 2)}
+                for e in self._entries.values()
+            ]
 
     def _get_entry(self, label: str) -> SlamEntry | None:
         """Direct entry access for tests."""
