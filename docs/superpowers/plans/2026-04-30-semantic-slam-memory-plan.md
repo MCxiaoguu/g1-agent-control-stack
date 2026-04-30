@@ -32,7 +32,7 @@ Implement in 5 sequential steps. Each step is independently testable before movi
   - `MemoryIO._write_memory_md()` same
   - Remove old `_spatial_semantic` list and all its update/render/IO paths
 
-**Verify:** Unit test `SlamMemoryStore` — upsert/dedup/demotion/query/tier promotion via `pin=True`.
+**Verify:** `test/test_slam_store.py` — covers boot state, detail fill, label-keyed dedup, pinning, full walk scenario (boot → subtask → walk → subtask change), coarse eviction, `query_object`, and `get_labels_by_tier` snapshot isolation.
 
 ---
 
@@ -119,7 +119,7 @@ Implement in 5 sequential steps. Each step is independently testable before movi
 
 ---
 
-## Step 5 — Wire into `main.py`
+## Step 5 — Wire into `agent_node.py`
 
 **File:** `src/g1_agent_brain/g1_agent_brain/agent_node.py`
 
@@ -136,7 +136,7 @@ Implement in 5 sequential steps. Each step is independently testable before movi
 
 - Low-level agent `query_object` integration (`prompts_low.py`, `low_level_agent.py`)
 - TF-based distance calculation for demotion + `spatial_hint`
-- Confirm ROS service name `pixel_to_pose`
+- Confirm ROS service name `pixel_to_pose` -> requires double check
 - Granularity tuning (locomotion vs manipulation detection interval)
 - Coarse label compression via LLM
 
