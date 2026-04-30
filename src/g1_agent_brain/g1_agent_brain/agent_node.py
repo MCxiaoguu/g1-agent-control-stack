@@ -125,6 +125,7 @@ class AgentNode(Node):
         self.declare_parameter('agent_log_only', False)
         self.declare_parameter('voice_mode', 'topic')
         self.declare_parameter('mic_server_url', 'http://192.168.123.100:8089')
+        self.declare_parameter('memory_root', '/ros2_ws/g1-agent/artifacts/memory')
 
         model = self.get_parameter('model').get_parameter_value().string_value
         replan_interval = self.get_parameter('replan_interval').get_parameter_value().double_value
@@ -135,6 +136,7 @@ class AgentNode(Node):
         agent_log_only = self.get_parameter('agent_log_only').get_parameter_value().bool_value
         voice_mode = self.get_parameter('voice_mode').get_parameter_value().string_value
         mic_server_url = self.get_parameter('mic_server_url').get_parameter_value().string_value
+        memory_root = self.get_parameter('memory_root').get_parameter_value().string_value
 
         logging.basicConfig(
             level=getattr(logging, log_level),
@@ -171,7 +173,7 @@ class AgentNode(Node):
                 f"Bridge not running at {bridge_host}:{bridge_port} — start lerobot_bridge.py first"
             )
 
-        self._memory_io = MemoryIO(root="artifacts/memory")
+        self._memory_io = MemoryIO(root=memory_root)
         self._slam_store = SlamMemoryStore()
         self._memory = Memory(io=self._memory_io, slam_store=self._slam_store)
 
