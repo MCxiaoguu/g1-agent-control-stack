@@ -28,6 +28,7 @@
     Grid/RayTracing: "true"
     Grid/RangeMax: "8.0"
     Grid/CellSize: "0.05"
+    Grid/MaxObstacleHeight: "1.5"
     Grid/NormalsSegmentation: "true"
     Icp/PointToPlane: "true"
     Icp/Iterations: "10"
