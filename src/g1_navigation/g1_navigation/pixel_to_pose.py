@@ -7,7 +7,7 @@ import numpy as np
 import rclpy
 import tf2_geometry_msgs  # noqa: F401 — registers PointStamped/Vector3Stamped transforms
 import tf2_ros
-from geometry_msgs.msg import PointStamped, Vector3Stamped
+from geometry_msgs.msg import PointStamped, PoseStamped, Vector3Stamped
 from rclpy.duration import Duration
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, qos_profile_sensor_data
@@ -32,6 +32,7 @@ class PixelToPose(Node):
         self.declare_parameter("depth_image_topic", "/camera/camera/aligned_depth_to_color/image_raw")
         self.declare_parameter("command_topic", "/pixel_to_pose/command")
         self.declare_parameter("marker_topic", "/pixel_to_pose/marker")
+        self.declare_parameter("goal_topic", "/g1_nav2point/goal")
         self.declare_parameter("target_frame", "map")
         self.declare_parameter("marker_arrow_length", 0.5)
         self.declare_parameter("marker_shaft_diameter", 0.08)
@@ -42,6 +43,7 @@ class PixelToPose(Node):
         depth_image_topic = self.get_parameter("depth_image_topic").value
         command_topic = self.get_parameter("command_topic").value
         marker_topic = self.get_parameter("marker_topic").value
+        goal_topic = self.get_parameter("goal_topic").value
         self._target_frame = self.get_parameter("target_frame").value
         self._arrow_length = self.get_parameter("marker_arrow_length").value
         self._shaft_diam = self.get_parameter("marker_shaft_diameter").value
@@ -63,6 +65,7 @@ class PixelToPose(Node):
         self.create_subscription(Image, depth_image_topic, self._cb_depth, sensor_qos)
         self.create_subscription(Vector3Stamped, command_topic, self._cb_command, qos)
         self._pub_marker = self.create_publisher(Marker, marker_topic, QoSProfile(depth=10))
+        self._pub_goal = self.create_publisher(PoseStamped, goal_topic, QoSProfile(depth=1))
 
         self._latest_marker = None
         self.create_timer(0.1, self._publish_marker)
@@ -161,6 +164,15 @@ class PixelToPose(Node):
         m.scale.z = self._head_diam
         m.color = ColorRGBA(r=0.0, g=1.0, b=0.3, a=0.9)
         self._latest_marker = m
+
+        goal = PoseStamped()
+        goal.header = Header(stamp=self.get_clock().now().to_msg(), frame_id=self._target_frame)
+        goal.pose.position.x = point_map.point.x
+        goal.pose.position.y = point_map.point.y
+        goal.pose.position.z = 0.0
+        goal.pose.orientation.z = math.sin(yaw * 0.5)
+        goal.pose.orientation.w = math.cos(yaw * 0.5)
+        self._pub_goal.publish(goal)
 
         self.get_logger().info(
             f"Projected pixel ({u},{v}) angle={angle_deg:.0f}° → map ({point_map.point.x:.2f}, "
