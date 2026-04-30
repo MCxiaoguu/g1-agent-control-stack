@@ -317,13 +317,16 @@ _submit_planner_call (high-level thread, per cycle)
 
 ## Files to create / modify
 
+Base path: `src/g1_agent_brain/g1_agent_brain/`
+
 | File | Change |
 |---|---|
-| `agent/high_level/memory.py` | Add `SlamEntry`, `SlamMemoryStore`; wire into `Memory._render()` and `MemoryIO._write_memory_md()` |
-| `agent/high_level/prompts.py` | Add `query_object` tool to `build_tools()`; extend `SYSTEM_PROMPT` with KNOWN OBJECTS + EXPLORATION rules |
-| `agent/high_level/planner.py` | No changes — multi-turn loop lives in `loop.py` |
-| `agent/harness/loop.py` | Wrap `_submit_planner_call` in multi-turn loop; add `SlamDetectionLoop` start/stop |
-| `agent/interaction/ros_bridge.py` | Add stub for 2D→3D ROS service call |
-| `agent/perception/slam_detection_loop.py` | New file — `SlamDetectionLoop` class |
-| `agent/low_level/prompts_low.py` | TODO: add `query_object(get_pose=True)` tool |
-| `agent/low_level/low_level_agent.py` | TODO: handle `query_object` function call responses |
+| `high_level/memory.py` | Add `SlamEntry`, `SlamMemoryStore`; wire into `Memory._render()` and `MemoryIO._write_memory_md()` |
+| `high_level/prompts.py` | Add `query_object` tool to `build_tools()`; extend `SYSTEM_PROMPT` with KNOWN OBJECTS + EXPLORATION rules |
+| `high_level/planner.py` | No changes — multi-turn loop lives in `loop.py` |
+| `harness/loop.py` | Wrap `_submit_planner_call` in multi-turn loop; add `SlamDetectionLoop` start/stop |
+| `interaction/ros_bridge.py` | Add `pixel_to_pose` stub for 2D→3D ROS service call |
+| `perception/__init__.py` | New (empty) |
+| `perception/slam_detection_loop.py` | New file — `SlamDetectionLoop` class |
+| `low_level/prompts_low.py` | TODO: add `query_object(get_pose=True)` tool |
+| `low_level/low_level_agent.py` | TODO: handle `query_object` function call responses |

@@ -14,7 +14,7 @@ Implement in 5 sequential steps. Each step is independently testable before movi
 
 ## Step 1 — `SlamEntry` + `SlamMemoryStore` in `memory.py`
 
-**File:** `agent/high_level/memory.py`
+**File:** `src/g1_agent_brain/g1_agent_brain/high_level/memory.py`
 
 - Add `SlamEntry` dataclass (label, x, y, z, description, tier)
 - Add `SlamMemoryStore` class with:
@@ -38,7 +38,7 @@ Implement in 5 sequential steps. Each step is independently testable before movi
 
 ## Step 2 — `SlamDetectionLoop` in `agent/perception/`
 
-**Files:** `agent/perception/__init__.py` (new), `agent/perception/slam_detection_loop.py` (new)
+**Files:** `src/g1_agent_brain/g1_agent_brain/perception/__init__.py` (new), `src/g1_agent_brain/g1_agent_brain/perception/slam_detection_loop.py` (new)
 
 - `SlamDetectionLoop` class:
   - `__init__(store, robot, memory, ros_bridge, gemini_client, detection_interval=0.0, model="gemini-robotics-er-1.6-preview")`
@@ -65,7 +65,7 @@ Implement in 5 sequential steps. Each step is independently testable before movi
 
 ## Step 3 — `query_object` tool in planner prompts
 
-**File:** `agent/high_level/prompts.py`
+**File:** `src/g1_agent_brain/g1_agent_brain/high_level/prompts.py`
 
 - Add `query_object` to `build_tools()`:
   ```python
@@ -91,7 +91,7 @@ Implement in 5 sequential steps. Each step is independently testable before movi
 
 ## Step 4 — Multi-turn planner loop in `loop.py`
 
-**File:** `agent/harness/loop.py`
+**File:** `src/g1_agent_brain/g1_agent_brain/harness/loop.py`
 
 - Refactor `_submit_planner_call` → the submitted callable runs a multi-turn loop:
   ```python
@@ -121,7 +121,7 @@ Implement in 5 sequential steps. Each step is independently testable before movi
 
 ## Step 5 — Wire into `main.py`
 
-**File:** `agent/harness/main.py`
+**File:** `src/g1_agent_brain/g1_agent_brain/agent_node.py`
 
 - Construct `SlamMemoryStore` with default capacities
 - Pass to `Memory(slam_store=slam_store)`
@@ -144,12 +144,14 @@ Implement in 5 sequential steps. Each step is independently testable before movi
 
 ## File change summary
 
+Base path: `src/g1_agent_brain/g1_agent_brain/`
+
 | File | Action |
 |---|---|
-| `agent/high_level/memory.py` | Add `SlamEntry`, `SlamMemoryStore`; wire into `Memory` + `MemoryIO`; remove `SpatialSemanticPair` |
-| `agent/high_level/prompts.py` | Add `query_object` tool; extend `SYSTEM_PROMPT` |
-| `agent/harness/loop.py` | Multi-turn planner loop; wire `SlamDetectionLoop` |
-| `agent/harness/main.py` | Construct and wire new components |
-| `agent/interaction/ros_bridge.py` | Add `pixel_to_pose` stub |
-| `agent/perception/__init__.py` | New (empty) |
-| `agent/perception/slam_detection_loop.py` | New — `SlamDetectionLoop` |
+| `high_level/memory.py` | Add `SlamEntry`, `SlamMemoryStore`; wire into `Memory` + `MemoryIO`; remove `SpatialSemanticPair` |
+| `high_level/prompts.py` | Add `query_object` tool; extend `SYSTEM_PROMPT` |
+| `harness/loop.py` | Multi-turn planner loop; wire `SlamDetectionLoop` |
+| `agent_node.py` | Construct and wire new components (replaces `main.py`) |
+| `interaction/ros_bridge.py` | Add `pixel_to_pose` stub |
+| `perception/__init__.py` | New (empty) |
+| `perception/slam_detection_loop.py` | New — `SlamDetectionLoop` |
