@@ -2,9 +2,11 @@ import logging
 import math
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
+
+import numpy as np
 
 from g1_agent_brain.high_level.task import Subtask
 
@@ -34,6 +36,7 @@ class SlamEntry:
     z: float
     description: str    # visual detail + user context fused at detection time
     tier: Literal["current_interest", "detail", "coarse"]
+    embedding: np.ndarray | None = field(default=None, repr=False)
 
 
 class SlamMemoryStore:
@@ -47,6 +50,8 @@ class SlamMemoryStore:
     Deduplication is label-keyed: same label = update in place.
     Distance calculation is a stub (returns 0.0) until TF is wired up.
     """
+
+    EMBEDDING_MERGE_THRESHOLD = 0.75
 
     def __init__(
         self,
@@ -70,17 +75,39 @@ class SlamMemoryStore:
         z: float,
         description: str,
         pin: bool = False,
+        embedding: np.ndarray | None = None,
     ) -> None:
-        """Insert or update an entry. pin=True promotes to current_interest."""
-        # TODO: dedup relies on the detection prompt instructing the LLM to
-        # reuse known labels. If duplicates still slip through, add fuzzy
-        # matching here (e.g. embedding similarity or LLM-based merge).
+        """Insert or update an entry. pin=True promotes to current_interest.
+
+        If embedding is provided, checks cosine similarity against existing
+        entries. A match above EMBEDDING_MERGE_THRESHOLD merges (updates coords
+        and keeps the longer label) instead of inserting a new entry.
+        """
         with self._lock:
+            match = self._find_embedding_match(embedding)
+            if match is None and label in self._entries:
+                match = self._entries[label]
+
+            if match is not None:
+                if len(label) > len(match.label) and label != match.label:
+                    del self._entries[match.label]
+                    match.label = label
+                    self._entries[label] = match
+                match.x = x
+                match.y = y
+                match.z = z
+                match.description = description
+                match.embedding = embedding
+                if pin and match.tier != "current_interest":
+                    self._promote_to_interest(match)
+                return
+
             tier: Literal["current_interest", "detail", "coarse"] = (
                 "current_interest" if pin else "detail"
             )
             entry = SlamEntry(label=label, x=x, y=y, z=z,
-                              description=description, tier=tier)
+                              description=description, tier=tier,
+                              embedding=embedding)
             if pin:
                 self._make_room_in("current_interest")
             else:
@@ -139,7 +166,23 @@ class SlamMemoryStore:
         with self._lock:
             return self._entries.get(label)
 
-    # --- internal helpers (caller may or may not hold lock) ---
+    # --- internal helpers (caller holds lock) ---
+
+    def _find_embedding_match(self, embedding: np.ndarray | None) -> SlamEntry | None:
+        """Find the best matching entry by cosine similarity. Returns None if
+        no embedding provided or no match above threshold."""
+        if embedding is None:
+            return None
+        best_entry = None
+        best_sim = self.EMBEDDING_MERGE_THRESHOLD
+        for entry in self._entries.values():
+            if entry.embedding is None:
+                continue
+            sim = float(np.dot(embedding, entry.embedding))
+            if sim > best_sim:
+                best_sim = sim
+                best_entry = entry
+        return best_entry
 
     def _tier_entries(self, tier: str) -> list[SlamEntry]:
         return [e for e in self._entries.values() if e.tier == tier]
@@ -309,6 +352,16 @@ class Memory:
             if self._action_history:
                 lines = [f"  {r.motion} -> {r.outcome}" for r in self._action_history]
                 sections.append("[ACTION HISTORY]\n" + "\n".join(lines))
+
+            if self.slam_store is not None:
+                tiers = self.slam_store.get_labels_by_tier()
+                parts = []
+                for tier in ("current_interest", "detail", "coarse"):
+                    labels = tiers[tier]
+                    if labels:
+                        parts.append(f"  {tier}: {', '.join(labels)}")
+                if parts:
+                    sections.append("[KNOWN OBJECTS]\n" + "\n".join(parts))
 
             return "\n".join(sections)
 
@@ -480,6 +533,18 @@ class MemoryIO:
             for r in memory._action_history:
                 lines.append(f"| {r.motion} | {r.outcome} |")
             lines.append("")
+
+        if memory.slam_store is not None:
+            tiers = memory.slam_store.get_labels_by_tier()
+            tier_lines = []
+            for tier in ("current_interest", "detail", "coarse"):
+                labels = tiers[tier]
+                if labels:
+                    tier_lines.append(f"  {tier}: {', '.join(labels)}")
+            if tier_lines:
+                lines += ["## Known Objects", ""]
+                lines += tier_lines
+                lines.append("")
 
         (self._root / "MEMORY.md").write_text("\n".join(lines))
 

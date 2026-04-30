@@ -39,6 +39,7 @@ from g1_agent_brain.harness.loop import AgentLoop
 from g1_agent_brain.harness.voice import RemoteVoiceListener, VoiceListener, _encode_wav_from_pcm16
 from g1_agent_brain.logger import DashboardServer
 from g1_agent_brain.perception.slam_detection_loop import SlamDetectionLoop
+from g1_agent_brain.perception.visual_embedder import VisualEmbedder
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +131,8 @@ class AgentNode(Node):
         self.declare_parameter('voice_mode', 'topic')
         self.declare_parameter('mic_server_url', 'http://192.168.123.100:8089')
         self.declare_parameter('memory_root', '/ros2_ws/g1-agent/artifacts/memory')
+        self.declare_parameter('dinov2_model_path', '/ros2_ws/g1-agent/models/dinov2_small.onnx')
+        self.declare_parameter('dinov2_use_cuda', False)
 
         model = self.get_parameter('model').get_parameter_value().string_value
         replan_interval = self.get_parameter('replan_interval').get_parameter_value().double_value
@@ -262,12 +265,26 @@ class AgentNode(Node):
             self.get_logger().warn("Agent already running")
             return
 
+        if self._hold_timer is not None:
+            self._hold_timer.cancel()
+            self._hold_timer = None
+
+        dinov2_path = self.get_parameter('dinov2_model_path').get_parameter_value().string_value
+        dinov2_cuda = self.get_parameter('dinov2_use_cuda').get_parameter_value().bool_value
+        embedder = None
+        if os.path.isfile(dinov2_path):
+            embedder = VisualEmbedder(dinov2_path, use_cuda=dinov2_cuda)
+            self.get_logger().info(f"DINOv2 embedder loaded from {dinov2_path}")
+        else:
+            self.get_logger().warn(f"DINOv2 model not found at {dinov2_path} — running without visual dedup")
+
         slam_detection = SlamDetectionLoop(
             store=self._slam_store,
             memory=self._memory,
             pixel_to_pose_fn=self.pixel_to_pose,
             get_camera_frame_fn=self.get_camera_frame,
             gemini_api_key=os.environ.get("GEMINI_API_KEY"),
+            embedder=embedder,
         )
 
         self._loop = AgentLoop(

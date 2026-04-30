@@ -38,7 +38,8 @@ RUN /usr/bin/python3 -m pip install --no-cache-dir \
     opencv-python \
     aiohttp \
     numpy \
-    pyzmq
+    pyzmq \
+    onnxruntime
 
 # LiDAR SDK
 RUN git clone https://github.com/Livox-SDK/Livox-SDK2.git /Livox-SDK2 && \
