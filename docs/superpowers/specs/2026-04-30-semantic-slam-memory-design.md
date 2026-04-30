@@ -118,7 +118,7 @@ loop forever:
                (model decides based on subtask text — no separate LLM call needed)
     3. For each detection result:
          a. Convert [y, x] normalized point to pixel coords
-         b. Call ROS service (TODO: service name TBD) with pixel point
+         b. Call ROS service `pixel_to_pose` with pixel point  # TODO: confirm service name
             → receive 3D world-frame coordinate {x, y, z}
          c. Upsert into SlamMemoryStore:
               - If pin=True → set tier="current_interest" on upsert
@@ -306,7 +306,7 @@ _submit_planner_call (high-level thread, per cycle)
 
 | # | Item |
 |---|---|
-| 1 | ROS service name for 2D pixel → 3D SLAM coordinate lookup |
+| 1 | Confirm ROS service name `pixel_to_pose` for 2D pixel → 3D SLAM coordinate lookup |
 | 2 | TF-based distance calculation (pelvis pose in world frame) |
 | 3 | `spatial_hint` computation from stored coord vs robot pose |
 | 4 | Low-level agent `query_object` integration |
