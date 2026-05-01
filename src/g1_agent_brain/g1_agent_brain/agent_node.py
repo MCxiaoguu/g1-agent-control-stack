@@ -8,6 +8,7 @@ Send user commands:
   ros2 topic pub --once /agent_node/user_input std_msgs/String "data: 'go to kitchen'"
 """
 
+import json
 import logging
 import os
 import sys
@@ -20,15 +21,16 @@ import numpy as np
 import rclpy
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.node import Node
+from geometry_msgs.msg import Vector3Stamped
 from sensor_msgs.msg import Image
-from std_msgs.msg import Empty, String
+from std_msgs.msg import Empty, Header, String
 
 from g1_agent_brain.high_level.dummy_planner import DummyPlanner
 from g1_agent_brain.high_level.memory import Memory, MemoryIO, SlamMemoryStore
 from g1_agent_brain.high_level.planner import HighLevelPlanner
 from g1_agent_brain.low_level.low_level_agent import LowLevelAgent
 from g1_agent_brain.harness.voice import RemoteVoiceListener, RosTopicVoiceListener, VoiceListener
-from g1_agent_brain.logger import DashboardServer
+from g1_agent_brain.dashboard_server import DashboardServer
 from g1_agent_brain.perception.slam_detection_loop import SlamDetectionLoop
 
 logger = logging.getLogger(__name__)
@@ -93,7 +95,10 @@ class AgentNode(Node):
         self._slam_store = SlamMemoryStore()
         self._memory = Memory(node=self, io=self._memory_io, slam_store=self._slam_store)
 
-        self._dashboard = DashboardServer(memory=self._memory)
+        self._dashboard = DashboardServer(
+            memory=self._memory,
+            command_callback=self._dashboard_command,
+        )
         self._dashboard.start()
         self.get_logger().info("Dashboard at http://0.0.0.0:8080")
 
@@ -124,7 +129,7 @@ class AgentNode(Node):
                 dashboard=self._dashboard,
             )
             self._planner.initialize()
-            self.get_logger().info("Dummy planner initialized (text → subtask passthrough)")
+            self.get_logger().info("Dummy planner initialized (text -> subtask passthrough)")
         else:
             self._planner = HighLevelPlanner(
                 gemini_api_key=gemini_key,
@@ -175,10 +180,36 @@ class AgentNode(Node):
         self._input_timer_handle = None
         self._ll_timer_handle = None
 
+        self._click_pub = self.create_publisher(
+            Vector3Stamped, '/pixel_to_pose/command', 10)
+
         self.create_subscription(Empty, '~/start', self._start_callback, 1)
         self.create_subscription(Empty, '~/stop', self._stop_callback, 1)
 
         self.get_logger().info("Agent node ready — publish to ~/start to begin")
+
+    # --- dashboard commands ---
+
+    def _dashboard_command(self, cmd: str, text: str) -> None:
+        if cmd == "start":
+            self._start_callback(Empty())
+        elif cmd == "stop":
+            self._stop_callback(Empty())
+        elif cmd == "user_input" and text.strip():
+            self._listener.inject_text(text.strip())
+            self.get_logger().info("Dashboard user input: %s" % text.strip())
+        elif cmd == "click":
+            data = json.loads(text)
+            msg = Vector3Stamped()
+            msg.header = Header(stamp=self.get_clock().now().to_msg())
+            msg.vector.x = float(data["u"])
+            msg.vector.y = float(data["v"])
+            msg.vector.z = float(data["angle_deg"])
+            self._click_pub.publish(msg)
+            self.get_logger().info(
+                "Dashboard click: pixel=(%d,%d) angle=%.0f°"
+                % (data["u"], data["v"], data["angle_deg"])
+            )
 
     # --- start / stop ---
 
@@ -205,6 +236,7 @@ class AgentNode(Node):
             0.01, self._low_level_tick,
             callback_group=self._ll_cb_group)
 
+        self._dashboard.set_agent_running(True)
         self.get_logger().info("Agent started")
 
     def _stop_callback(self, msg: Empty):
@@ -218,6 +250,8 @@ class AgentNode(Node):
             self._input_timer_handle.cancel()
         if self._ll_timer_handle is not None:
             self._ll_timer_handle.cancel()
+
+        self._dashboard.set_agent_running(False)
 
         self._cancel_event.set()
         self._low_level.stop()

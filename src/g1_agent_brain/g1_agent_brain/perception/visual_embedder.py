@@ -13,7 +13,7 @@ import onnxruntime as ort
 logger = logging.getLogger(__name__)
 
 DINOV2_INPUT_SIZE = 224
-IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+IMAGENET_MEAN = np.array([0.485, 0.456, 0.406], dtype=np.float32) #from official doc
 IMAGENET_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 
 
@@ -21,7 +21,10 @@ class VisualEmbedder:
     """Thin wrapper around a DINOv2-small ONNX model."""
 
     def __init__(self, model_path: str, use_cuda: bool = False):
-        providers = ["CUDAExecutionProvider", "CPUExecutionProvider"] if use_cuda else ["CPUExecutionProvider"]
+        if use_cuda:
+            providers = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+        else:
+            providers = ["CPUExecutionProvider"]
         self._session = ort.InferenceSession(model_path, providers=providers)
         actual = self._session.get_providers()
         logger.info("VisualEmbedder loaded %s (providers: %s)", model_path, actual)

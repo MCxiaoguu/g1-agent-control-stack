@@ -11,7 +11,7 @@ class Subtask:
 
 @dataclass
 class PlanResult:
-    subtask: Subtask | None = None
+    subtask: Subtask | None = None  # TODO: expand to subtasks: list[Subtask] for sequential subtask pool
     speech: str | None = None
     objective: str | None = None
     user_said: str | None = None
