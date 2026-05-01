@@ -29,7 +29,8 @@ logger = logging.getLogger(__name__)
 DASHBOARD_PORT = 8080
 BROADCAST_INTERVAL = 0.1
 
-_DASHBOARD_HTML = (pathlib.Path(__file__).parent / "dashboard.html").read_text()
+_DASHBOARD_DIR = pathlib.Path(__file__).parent
+_DASHBOARD_HTML = (_DASHBOARD_DIR / "dashboard.html").read_text()
 
 CommandCallback = Callable[[str, str], None]
 
@@ -209,6 +210,7 @@ class DashboardServer:
         app = web.Application()
         app.router.add_get("/", self._index_handler)
         app.router.add_get("/ws", self._ws_handler)
+        app.router.add_static("/vendor", _DASHBOARD_DIR / "vendor")
 
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
