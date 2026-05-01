@@ -176,12 +176,13 @@ def image_part(frame: np.ndarray) -> types.Part:
 def build_prompt(
     memory_text: str,
     audio_bytes: bytes,
-    frame: np.ndarray,
+    frame: np.ndarray | None,
 ) -> list[types.Part]:
     """Assemble prompt parts for the high-level planner."""
     parts = [
         types.Part.from_text(text=memory_text),
         audio_part(audio_bytes),
     ]
-    parts.append(image_part(frame))
+    if frame is not None:
+        parts.append(image_part(frame))
     return parts

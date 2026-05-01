@@ -233,3 +233,40 @@ class TypedVoiceListener:
                     logger.info("[typed] Command: %s", text.strip())
             except EOFError:
                 break
+
+
+class RosTopicVoiceListener:
+    """ROS topic voice: receives text via inject_text(), no actual audio.
+
+    Drop-in replacement for VoiceListener. Used when voice_mode='topic'
+    and commands arrive via the ~/user_input ROS topic.
+    """
+
+    def __init__(self):
+        self._pending_text: str | None = None
+        self._lock = threading.Lock()
+
+    def inject_text(self, text: str):
+        with self._lock:
+            self._pending_text = text
+
+    def start(self):
+        pass
+
+    def stop(self):
+        pass
+
+    def flush_audio(self) -> bytes:
+        with self._lock:
+            if self._pending_text is not None:
+                return _SILENCE_WAV
+            return b""
+
+    def get_typed_text(self) -> str | None:
+        with self._lock:
+            text = self._pending_text
+            self._pending_text = None
+            return text
+
+    def mute(self, seconds: float):
+        pass

@@ -25,10 +25,12 @@ class ActionHandle:
 
 
 class ActionExecutor:
-    """Dispatches motion commands via bridge service call.
+    """Dispatches motion mode activations via the ActivateMode service.
 
-    Sends the command once — the robot's controller loop holds the
-    velocity until a new command overrides it. No continuous resending.
+    The service_call_fn is injected by agent_node — it calls
+    /motion_mode_manager/activate_mode and returns (success, message).
+    A single call per mode change since the MotionModeManager owns
+    the continuous control loop.
     """
 
     def __init__(self, service_call_fn, monitor: Monitor):
@@ -55,7 +57,7 @@ class ActionExecutor:
         params_json = json.dumps(parameters or {})
         success, message = self._call(motion, params_json)
         if not success:
-            logger.warning("Execute failed for '%s': %s", motion, message)
+            logger.warning("Failed to activate mode '%s': %s", motion, message)
 
         self._monitor.set_active_motion(motion)
         handle = ActionHandle()
@@ -75,8 +77,8 @@ class ActionExecutor:
             if self._current_cancel is not None:
                 self._current_cancel.set()
             self._current_cancel = None
-        self._call("stop", "{}")
-        self._monitor.set_active_motion("stop")
+        self._call("no_op", "{}")
+        self._monitor.set_active_motion("no_op")
 
     def _monitor_loop(self, cancel_event: threading.Event, handle: ActionHandle) -> None:
         while not cancel_event.is_set():

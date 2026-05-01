@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Literal
 
 import numpy as np
+import rclpy
+import tf2_ros
 
 from g1_agent_brain.high_level.task import Subtask
 
@@ -237,6 +239,7 @@ class Memory:
 
     def __init__(
         self,
+        node=None,
         io: "MemoryIO | None" = None,
         slam_store: SlamMemoryStore | None = None,
     ):
@@ -249,7 +252,12 @@ class Memory:
         self._subtasks: list[Subtask] = []
         self._conversation: list[dict] = []
         self._io = io
-        self.slam_store = slam_store  # public: SlamDetectionLoop and loop.py access it
+        self.slam_store = slam_store
+
+        if node is not None:
+            self._tf_buffer = tf2_ros.Buffer()
+            self._tf_listener = tf2_ros.TransformListener(self._tf_buffer, node)
+            node.create_timer(1.0, self._update_robot_pose)
 
     def update(self, part: str, data) -> None:
         save_key = part
@@ -406,6 +414,18 @@ class Memory:
             self._slam = None
             self._subtasks.clear()
             # conversation intentionally NOT cleared — it's session-level
+
+    def _update_robot_pose(self) -> None:
+        try:
+            t = self._tf_buffer.lookup_transform("map", "pelvis", rclpy.time.Time())
+        except (tf2_ros.LookupException, tf2_ros.ConnectivityException, tf2_ros.ExtrapolationException):
+            return
+        pos = t.transform.translation
+        q = t.transform.rotation
+        yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+        self.update("slam", SlamSnapshot(
+            x=pos.x, y=pos.y, yaw=math.degrees(yaw), map_summary="",
+        ))
 
 
 class MemoryIO:
