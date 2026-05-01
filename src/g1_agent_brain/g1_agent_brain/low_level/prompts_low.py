@@ -38,7 +38,7 @@ call done or wait — do not navigate into obstacles.
 planner can decide what to say.
   5. For navigate_to_point, you must provide pixel coordinates (x, y) from \
 the camera image. ALWAYS click on open floor space — never on furniture, \
-walls, or obstacles. Leave a generous gap (at least a body-width) between \
+walls, or obstacles. Leave a gap (at least a body-width) between \
 your click point and any obstacle. If the target is an object (e.g. "walk \
 to the sofa"), click on the floor IN FRONT of the object, not on the object \
 itself.\
