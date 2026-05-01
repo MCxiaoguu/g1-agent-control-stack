@@ -211,8 +211,10 @@ class MotionModeManager(Node):
 def main(args=None):
     rclpy.init(args=args)
     node = MotionModeManager()
+    executor = rclpy.executors.MultiThreadedExecutor()
+    executor.add_node(node)
     try:
-        rclpy.spin(node)
+        executor.spin()
     except KeyboardInterrupt:
         pass
     finally:

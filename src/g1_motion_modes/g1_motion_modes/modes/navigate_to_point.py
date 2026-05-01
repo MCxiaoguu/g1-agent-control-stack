@@ -1,10 +1,11 @@
 """Navigate-to-point motion mode: projects pixel to map pose, sends to nav2point, relays Joy commands."""
 
 import math
+import time
 
-import rclpy
 from g1_agent_msgs.srv import ProjectPixel
 from geometry_msgs.msg import PoseStamped
+from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.qos import QoSProfile
 from sensor_msgs.msg import Joy
 from std_msgs.msg import ColorRGBA, Header
@@ -16,7 +17,7 @@ from g1_motion_modes.base import MotionModeBase
 class NavigateToPoint(MotionModeBase):
 
     name = "navigate_to_point"
-    description = "Navigate the robot to a pose visible in the camera image."
+    description = "Navigate the robot to a pose visible in the camera image by 'clicking' on where you want to go. Since you will walk over to wherever you click, you MUST choose a point on the floor that doesn't intersect any obstacles. BE SURE TO CHOOSE A POINT THAT LEAVES SPACE BETWEEN THE ROBOT AND THE OBSTACLE."
     parameter_schema = {
         "type": "object",
         "properties": {
@@ -28,7 +29,7 @@ class NavigateToPoint(MotionModeBase):
     }
     tool_spec = {
         "name": "navigate_to_point",
-        "description": "Navigate the robot to a point visible in the camera image. Specify pixel coordinates and the direction you want to face (using angle).",
+        "description": "Navigate the robot to a point visible in the camera image. Specify pixel coordinates and the direction you want to face (using angle). BE SURE TO CHOOSE A POINT THAT LEAVES SPACE BETWEEN THE ROBOT AND THE OBSTACLE.",
         "input_schema": parameter_schema,
     }
 
@@ -46,8 +47,10 @@ class NavigateToPoint(MotionModeBase):
         self._pub_marker = None
         self._marker_timer = None
         self._goal_pose = None
+        self._project_cb_group = MutuallyExclusiveCallbackGroup()
         self._project_client = node.create_client(
-            ProjectPixel, "/pixel_to_pose/project_pixel"
+            ProjectPixel, "/pixel_to_pose/project_pixel",
+            callback_group=self._project_cb_group,
         )
 
     def _cb_joy(self, msg: Joy):
@@ -71,16 +74,22 @@ class NavigateToPoint(MotionModeBase):
         has_angle = "angle" in params
         angle = float(params.get("angle", 0.0))
 
+        # normalization to ensure gemini coordinates correspond to camera image coordinates
+        pixel_x = int(x/1000*512)
+        pixel_y = int(y/1000*384)
+
         req = ProjectPixel.Request()
-        req.u = x
-        req.v = y
+        req.u = pixel_x
+        req.v = pixel_y
         req.angle_deg = angle
         req.has_angle = has_angle
 
         future = self._project_client.call_async(req)
-        rclpy.spin_until_future_complete(self._node, future, timeout_sec=5.0)
+        deadline = time.monotonic() + 5.0
+        while not future.done() and time.monotonic() < deadline:
+            time.sleep(0.01)
 
-        if future.result() is None:
+        if not future.done() or future.result() is None:
             self._node.get_logger().error("ProjectPixel service call timed out")
             self._active = False
             return False
