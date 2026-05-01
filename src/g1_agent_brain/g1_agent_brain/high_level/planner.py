@@ -120,7 +120,7 @@ class HighLevelPlanner:
                 logger.info("[PLANNER] cancelled at turn %d", turn)
                 return None
 
-            fn_name, args = self._call_gemini(
+            fn_name, args, raw_part = self._call_gemini(
                 memory_text=memory_text,
                 audio_bytes=audio_bytes,
                 conversation=conversation,
@@ -137,9 +137,7 @@ class HighLevelPlanner:
 
                 extra_contents.append(types.Content(
                     role="model",
-                    parts=[types.Part(function_call=types.FunctionCall(
-                        name="query_object", args=args
-                    ))],
+                    parts=[raw_part],
                 ))
                 extra_contents.append(types.Content(
                     role="user",
@@ -182,10 +180,10 @@ class HighLevelPlanner:
         conversation: list[dict],
         frame: np.ndarray | None = None,
         extra_contents: list[types.Content] | None = None,
-    ) -> tuple[str, Any]:
+    ) -> tuple[str, Any, types.Part]:
         """Single Gemini call within the multi-turn loop.
 
-        Returns (function_name, args_dict).
+        Returns (function_name, args_dict, raw_part).
         """
         history = [
             types.Content(
@@ -210,10 +208,10 @@ class HighLevelPlanner:
 
         return self._parse_response(response)
 
-    def _parse_response(self, response) -> tuple[str, Any]:
+    def _parse_response(self, response) -> tuple[str, Any, types.Part]:
         for part in response.candidates[0].content.parts:
             if part.function_call:
-                return part.function_call.name, dict(part.function_call.args)
+                return part.function_call.name, dict(part.function_call.args), part
         raise ValueError("No function call in Gemini response")
 
     def _resolve_query_object(self, label: str, get_pose: bool) -> dict | None:
