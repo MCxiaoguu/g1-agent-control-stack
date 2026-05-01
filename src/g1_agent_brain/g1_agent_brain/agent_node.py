@@ -21,12 +21,11 @@ import numpy as np
 import rclpy
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.node import Node
-from geometry_msgs.msg import PoseStamped
 from rclpy.qos import QoSProfile
 from sensor_msgs.msg import Image
 from std_msgs.msg import Empty, String
 
-from g1_agent_msgs.srv import ProjectPixel
+from g1_agent_msgs.srv import ActivateMode
 
 from g1_agent_brain.high_level.dummy_planner import DummyPlanner
 from g1_agent_brain.high_level.memory import Memory, MemoryIO, SlamMemoryStore
@@ -184,11 +183,9 @@ class AgentNode(Node):
         self._ll_timer_handle = None
 
         self._click_cb_group = MutuallyExclusiveCallbackGroup()
-        self._click_project_client = self.create_client(
-            ProjectPixel, "/pixel_to_pose/project_pixel",
+        self._click_activate_client = self.create_client(
+            ActivateMode, "/motion_mode_manager/activate_mode",
             callback_group=self._click_cb_group)
-        self._click_goal_pub = self.create_publisher(
-            PoseStamped, "/g1_nav2point/goal", QoSProfile(depth=1))
 
         self.create_subscription(Empty, '~/start', self._start_callback, 1)
         self.create_subscription(Empty, '~/stop', self._stop_callback, 1)
@@ -215,30 +212,27 @@ class AgentNode(Node):
 
     def _handle_click(self, u: int, v: int, angle_deg: float) -> None:
         self.get_logger().info("Dashboard click: pixel=(%d,%d) angle=%.0f°" % (u, v, angle_deg))
-        req = ProjectPixel.Request()
-        req.u = u
-        req.v = v
-        req.angle_deg = angle_deg
-        req.has_angle = angle_deg != 0.0
+        params = {"x": int(u / 512 * 1000), "y": int(v / 384 * 1000)}
+        if angle_deg != 0.0:
+            params["angle"] = angle_deg
 
-        future = self._click_project_client.call_async(req)
+        req = ActivateMode.Request()
+        req.mode_name = "navigate_to_point"
+        req.parameters_json = json.dumps(params)
+
+        future = self._click_activate_client.call_async(req)
         deadline = time.monotonic() + 5.0
         while not future.done() and time.monotonic() < deadline:
             time.sleep(0.01)
 
         if not future.done() or future.result() is None:
-            self.get_logger().error("Dashboard click: ProjectPixel timed out")
+            self.get_logger().error("Dashboard click: activate_mode timed out")
             return
-        result = future.result()
-        if not result.success:
-            self.get_logger().error("Dashboard click: ProjectPixel failed: %s" % result.message)
+        resp = future.result()
+        if not resp.success:
+            self.get_logger().error("Dashboard click: activate_mode failed: %s" % resp.message)
             return
-
-        self._click_goal_pub.publish(result.pose)
-        self.get_logger().info(
-            "Dashboard click: goal at (%.2f, %.2f)"
-            % (result.pose.pose.position.x, result.pose.pose.position.y)
-        )
+        self.get_logger().info("Dashboard click: navigate_to_point activated")
 
     # --- start / stop ---
 

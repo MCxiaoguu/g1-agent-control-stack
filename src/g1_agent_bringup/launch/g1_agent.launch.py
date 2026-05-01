@@ -42,6 +42,6 @@ def generate_launch_description():
     return LaunchDescription([
         agent_log_only_arg,
         nav_launch,
-        motion_launch,
+        # motion_launch,
         # agent_launch,
     ])

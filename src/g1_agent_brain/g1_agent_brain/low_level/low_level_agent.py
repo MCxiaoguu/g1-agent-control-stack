@@ -15,8 +15,6 @@ from g1_agent_msgs.srv import ActivateMode
 from g1_agent_brain.high_level.memory import Memory
 from g1_agent_brain.dashboard_server import DashboardServer
 from g1_agent_brain.low_level import prompts_low
-from g1_agent_brain.low_level.executor import ActionExecutor
-from g1_agent_brain.low_level.monitor import Monitor
 
 logger = logging.getLogger(__name__)
 
@@ -50,11 +48,6 @@ class LowLevelAgent:
         self._activate_client = node.create_client(
             ActivateMode, "/motion_mode_manager/activate_mode",
             callback_group=self._activate_cb_group,
-        )
-        self._monitor = Monitor()
-        self._executor = ActionExecutor(
-            service_call_fn=self._activate_mode,
-            monitor=self._monitor,
         )
 
         transient_qos = QoSProfile(
@@ -97,20 +90,24 @@ class LowLevelAgent:
     def _on_mode_status(self, msg: MotionModeStatus) -> None:
         pass
 
-    def _activate_mode(self, mode_name: str, parameters_json: str) -> tuple[bool, str]:
+    def _activate_mode(self, mode_name: str, parameters: dict | None = None) -> bool:
         if not self._activate_client.service_is_ready():
-            return (False, "activate_mode service not ready")
+            logger.warning("activate_mode service not ready")
+            return False
         req = ActivateMode.Request()
         req.mode_name = mode_name
-        req.parameters_json = parameters_json
+        req.parameters_json = json.dumps(parameters or {})
         future = self._activate_client.call_async(req)
         deadline = time.monotonic() + 5.0
         while not future.done() and time.monotonic() < deadline:
             time.sleep(0.01)
         if future.done() and future.result() is not None:
             resp = future.result()
-            return (resp.success, resp.message)
-        return (False, "activate_mode timed out")
+            if not resp.success:
+                logger.warning("Failed to activate mode '%s': %s", mode_name, resp.message)
+            return resp.success
+        logger.warning("activate_mode timed out for '%s'", mode_name)
+        return False
 
     def _get_action(
         self,
@@ -169,7 +166,7 @@ class LowLevelAgent:
             return None
 
         if result.get("done"):
-            self._executor.submit_motion("no_op")
+            self._activate_mode("no_op")
             self._memory.update("action", ("done", "success"))
             self._memory.update("subtask_finish", "done")
             self._memory.update("status", "idle")
@@ -178,14 +175,13 @@ class LowLevelAgent:
 
         mode = result["mode"]
         params = result.get("params", {})
-        self._executor.submit_motion(mode, params)
-        active = self._executor.get_active_motion()
-        self._memory.update("action", (active, "success"))
-        self._push_dashboard(motion=active)
-        return active
+        self._activate_mode(mode, params)
+        self._push_dashboard(motion=mode)
+        self._memory.update("action", (mode, "success"))
+        return mode
 
     def stop(self) -> None:
-        self._executor.stop()
+        self._activate_mode("no_op")
 
     def _push_dashboard(self, motion: str) -> None:
         self._dashboard.update_state(
