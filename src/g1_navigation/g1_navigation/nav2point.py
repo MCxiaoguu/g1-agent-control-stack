@@ -178,7 +178,7 @@ class Nav2Point(Node):
                 goal_yaw_err = wrap_angle(self.goal_yaw - self.yaw)
                 yaw_close = abs(goal_yaw_err) <= self.goal_yaw_tol
 
-            self.get_logger().info(
+            self.get_logger().debug(
                 f'dist={dist_goal:.2f} yaw={math.degrees(self.yaw):.0f}° '
                 f'goal_yaw={math.degrees(self.goal_yaw):.0f}° '
                 f'yaw_err={math.degrees(goal_yaw_err):.0f}° '
@@ -201,7 +201,7 @@ class Nav2Point(Node):
 
                 if self.goal_yaw is not None:
                     wz = max(-self.wz_lim, min(self.wz_lim, self.yaw_kp * goal_yaw_err))
-                    self.get_logger().info(
+                    self.get_logger().debug(
                         f'Rotating in place: yaw_err={math.degrees(goal_yaw_err):.0f}° wz={wz:.2f}',
                         throttle_duration_sec=1.0,
                     )

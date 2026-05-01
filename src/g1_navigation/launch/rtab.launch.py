@@ -46,6 +46,7 @@ def generate_launch_description():
         executable="icp_odometry",
         name="icp_odometry",
         output="screen",
+        arguments=['--ros-args', '--log-level', 'icp_odometry:=WARN'],
         parameters=[
             os.path.join(g1_nav_share, "config", "rtabmap_odom.yaml")
         ],
@@ -60,6 +61,7 @@ def generate_launch_description():
         executable="rtabmap",
         name="rtabmap",
         output="screen",
+        arguments=['--ros-args', '--log-level', 'rtabmap:=WARN'],
         parameters=[
             os.path.join(g1_nav_share, "config", "rtabmap.yaml")
         ],
