@@ -166,6 +166,7 @@ class LowLevelAgent:
             return None
 
         if result.get("done"):
+            self._dashboard.clear_nav_overlay()
             self._activate_mode("no_op")
             self._memory.update("action", ("done", "success"))
             self._memory.update("subtask_finish", "done")
@@ -175,6 +176,10 @@ class LowLevelAgent:
 
         mode = result["mode"]
         params = result.get("params", {})
+
+        if mode == "navigate_to_point" and frame is not None:
+            self._draw_nav_point(frame, params)
+
         self._activate_mode(mode, params)
         self._push_dashboard(motion=mode)
         self._memory.update("action", (mode, "success"))
@@ -182,6 +187,15 @@ class LowLevelAgent:
 
     def stop(self) -> None:
         self._activate_mode("no_op")
+
+    def _draw_nav_point(self, frame: np.ndarray, params: dict) -> None:
+        raw_x = int(params.get("x", 0))
+        raw_y = int(params.get("y", 0))
+        h, w = frame.shape[:2]
+        px = int(raw_x / 1000 * w)
+        py = int(raw_y / 1000 * h)
+        self._dashboard.set_nav_overlay(px, py, f"nav ({raw_x},{raw_y})")
+        logger.info("Nav point: raw=(%d,%d) pixel=(%d,%d)", raw_x, raw_y, px, py)
 
     def _push_dashboard(self, motion: str) -> None:
         self._dashboard.update_state(
