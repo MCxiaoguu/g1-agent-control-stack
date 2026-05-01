@@ -21,9 +21,12 @@ import numpy as np
 import rclpy
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.node import Node
-from geometry_msgs.msg import Vector3Stamped
+from geometry_msgs.msg import PoseStamped
+from rclpy.qos import QoSProfile
 from sensor_msgs.msg import Image
-from std_msgs.msg import Empty, Header, String
+from std_msgs.msg import Empty, String
+
+from g1_agent_msgs.srv import ProjectPixel
 
 from g1_agent_brain.high_level.dummy_planner import DummyPlanner
 from g1_agent_brain.high_level.memory import Memory, MemoryIO, SlamMemoryStore
@@ -180,8 +183,12 @@ class AgentNode(Node):
         self._input_timer_handle = None
         self._ll_timer_handle = None
 
-        self._click_pub = self.create_publisher(
-            Vector3Stamped, '/pixel_to_pose/command', 10)
+        self._click_cb_group = MutuallyExclusiveCallbackGroup()
+        self._click_project_client = self.create_client(
+            ProjectPixel, "/pixel_to_pose/project_pixel",
+            callback_group=self._click_cb_group)
+        self._click_goal_pub = self.create_publisher(
+            PoseStamped, "/g1_nav2point/goal", QoSProfile(depth=1))
 
         self.create_subscription(Empty, '~/start', self._start_callback, 1)
         self.create_subscription(Empty, '~/stop', self._stop_callback, 1)
@@ -200,16 +207,38 @@ class AgentNode(Node):
             self.get_logger().info("Dashboard user input: %s" % text.strip())
         elif cmd == "click":
             data = json.loads(text)
-            msg = Vector3Stamped()
-            msg.header = Header(stamp=self.get_clock().now().to_msg())
-            msg.vector.x = float(data["u"])
-            msg.vector.y = float(data["v"])
-            msg.vector.z = float(data["angle_deg"])
-            self._click_pub.publish(msg)
-            self.get_logger().info(
-                "Dashboard click: pixel=(%d,%d) angle=%.0f°"
-                % (data["u"], data["v"], data["angle_deg"])
-            )
+            threading.Thread(
+                target=self._handle_click,
+                args=(int(data["u"]), int(data["v"]), float(data["angle_deg"])),
+                daemon=True,
+            ).start()
+
+    def _handle_click(self, u: int, v: int, angle_deg: float) -> None:
+        self.get_logger().info("Dashboard click: pixel=(%d,%d) angle=%.0f°" % (u, v, angle_deg))
+        req = ProjectPixel.Request()
+        req.u = u
+        req.v = v
+        req.angle_deg = angle_deg
+        req.has_angle = angle_deg != 0.0
+
+        future = self._click_project_client.call_async(req)
+        deadline = time.monotonic() + 5.0
+        while not future.done() and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+        if not future.done() or future.result() is None:
+            self.get_logger().error("Dashboard click: ProjectPixel timed out")
+            return
+        result = future.result()
+        if not result.success:
+            self.get_logger().error("Dashboard click: ProjectPixel failed: %s" % result.message)
+            return
+
+        self._click_goal_pub.publish(result.pose)
+        self.get_logger().info(
+            "Dashboard click: goal at (%.2f, %.2f)"
+            % (result.pose.pose.position.x, result.pose.pose.position.y)
+        )
 
     # --- start / stop ---
 
