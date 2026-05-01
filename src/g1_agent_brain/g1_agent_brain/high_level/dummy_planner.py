@@ -29,6 +29,7 @@ class DummyPlanner:
         self._bridge = BridgeClient(bridge_host, bridge_port)
         self._dashboard = dashboard
         self._last_conversation_len = 0
+        self._completion_announced = False
 
     def initialize(self) -> None:
         try:
@@ -51,9 +52,14 @@ class DummyPlanner:
         new_user_text = self._extract_new_user_text(conversation)
 
         prev_status = self._memory.get("status")
-        just_completed = prev_status == "idle" and self._memory.get("active_subtask") is None
+        just_completed = (
+            prev_status == "idle"
+            and self._memory.get("active_subtask") is None
+            and not self._completion_announced
+        )
 
         if new_user_text:
+            self._completion_announced = False
             result = PlanResult(
                 subtask=Subtask(description=new_user_text),
                 speech=None,
@@ -66,6 +72,7 @@ class DummyPlanner:
             return result
 
         if just_completed:
+            self._completion_announced = True
             action_history = self._memory.get("action_history")
             last_action = action_history[-1].motion if action_history else "unknown"
             speech = "Done. Completed %s." % last_action
