@@ -10,7 +10,7 @@ from g1_agent_brain.high_level.bridge import BridgeClient
 from g1_agent_brain.high_level.memory import Memory
 from g1_agent_brain.high_level.prompts import SYSTEM_PROMPT, build_prompt, build_tools
 from g1_agent_brain.high_level.task import PlanResult, Subtask
-from g1_agent_brain.logger import DashboardServer
+from g1_agent_brain.dashboard_server import DashboardServer
 
 logger = logging.getLogger(__name__)
 

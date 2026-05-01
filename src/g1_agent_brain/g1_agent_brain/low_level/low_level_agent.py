@@ -13,7 +13,7 @@ from g1_agent_msgs.msg import MotionModeList, MotionModeStatus
 from g1_agent_msgs.srv import ActivateMode
 
 from g1_agent_brain.high_level.memory import Memory
-from g1_agent_brain.logger import DashboardServer
+from g1_agent_brain.dashboard_server import DashboardServer
 from g1_agent_brain.low_level import prompts_low
 from g1_agent_brain.low_level.executor import ActionExecutor
 from g1_agent_brain.low_level.monitor import Monitor

@@ -30,7 +30,7 @@ from g1_agent_brain.high_level.memory import Memory, MemoryIO, SlamMemoryStore
 from g1_agent_brain.high_level.planner import HighLevelPlanner
 from g1_agent_brain.low_level.low_level_agent import LowLevelAgent
 from g1_agent_brain.harness.voice import RemoteVoiceListener, RosTopicVoiceListener, VoiceListener
-from dashboard.server import DashboardServer
+from g1_agent_brain.dashboard_server import DashboardServer
 from g1_agent_brain.perception.slam_detection_loop import SlamDetectionLoop
 
 logger = logging.getLogger(__name__)
