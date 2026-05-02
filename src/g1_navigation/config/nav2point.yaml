@@ -18,7 +18,7 @@ nav2point:
     joy_topic: /g1_nav2point/auto_joy
     auto_enable_topic: /g1_nav2point/auto_enable
     publish_rate: 50.0
-    pos_kp: 0.4
+    exp_gain: 4.0
     yaw_kp: 1.5
     waypoint_tolerance: 0.20
     goal_tolerance: 0.30

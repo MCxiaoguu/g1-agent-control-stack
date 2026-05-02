@@ -12,3 +12,4 @@ artifacts/memory/*
 **/build/
 **/install/
 models/*
+notebooks
