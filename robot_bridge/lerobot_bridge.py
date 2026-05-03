@@ -53,7 +53,7 @@ class RobotBridge:
     def __init__(
         self,
         robot_ip: str,
-        loco_controller: str = "HolosamaLocomotionController",
+        loco_controller: str = "HolosomaLocomotionController", #or holosama controller
         dds_interface: str = "enP8p1s0",
     ):
         self._robot_ip = robot_ip
@@ -222,7 +222,7 @@ def main():
     parser = argparse.ArgumentParser(description="Lerobot hardware bridge")
     parser.add_argument("--port", type=int, default=9876)
     parser.add_argument("--robot-ip", type=str, default="192.168.123.164")
-    parser.add_argument("--loco-controller", type=str, default="GrootLocomotionController")
+    parser.add_argument("--loco-controller", type=str, default="HolosomaLocomotionController")
     parser.add_argument("--dds-interface", type=str, default="enP8p1s0")
     args = parser.parse_args()
 

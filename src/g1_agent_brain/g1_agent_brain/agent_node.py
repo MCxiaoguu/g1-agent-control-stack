@@ -275,6 +275,7 @@ class AgentNode(Node):
             self._ll_timer_handle.cancel()
 
         self._dashboard.set_agent_running(False)
+        self._dashboard.clear_nav_overlay()
 
         self._cancel_event.set()
         self._low_level.stop()

@@ -24,7 +24,7 @@ class Nav2Point(Node):
     def __init__(self):
         super().__init__('nav2point')
         self.declare_parameter('publish_rate', 50.0)
-        self.declare_parameter('pos_kp', 0.8)
+        self.declare_parameter('exp_gain', 0.8)
         self.declare_parameter('yaw_kp', 1.5)
         self.declare_parameter('lookahead', 0.5)
         self.declare_parameter('goal_tolerance', 0.50)
@@ -39,7 +39,7 @@ class Nav2Point(Node):
         self.declare_parameter('wz_limit', 0.5)
 
         self.rate = self.get_parameter('publish_rate').value
-        self.pos_kp = self.get_parameter('pos_kp').value
+        self.exp_gain = self.get_parameter('exp_gain').value
         self.yaw_kp = self.get_parameter('yaw_kp').value
         self.lookahead = self.get_parameter('lookahead').value
         self.goal_tol = self.get_parameter('goal_tolerance').value
@@ -178,7 +178,7 @@ class Nav2Point(Node):
                 goal_yaw_err = wrap_angle(self.goal_yaw - self.yaw)
                 yaw_close = abs(goal_yaw_err) <= self.goal_yaw_tol
 
-            self.get_logger().info(
+            self.get_logger().debug(
                 f'dist={dist_goal:.2f} yaw={math.degrees(self.yaw):.0f}° '
                 f'goal_yaw={math.degrees(self.goal_yaw):.0f}° '
                 f'yaw_err={math.degrees(goal_yaw_err):.0f}° '
@@ -201,7 +201,7 @@ class Nav2Point(Node):
 
                 if self.goal_yaw is not None:
                     wz = max(-self.wz_lim, min(self.wz_lim, self.yaw_kp * goal_yaw_err))
-                    self.get_logger().info(
+                    self.get_logger().debug(
                         f'Rotating in place: yaw_err={math.degrees(goal_yaw_err):.0f}° wz={wz:.2f}',
                         throttle_duration_sec=1.0,
                     )
@@ -232,11 +232,13 @@ class Nav2Point(Node):
 
             yaw_factor = max(0.0, 1.0 - abs(yaw_err) / (math.pi / 2.0))
             dist = math.hypot(dx, dy)
-            speed = min(self.vx_lim, self.pos_kp * dist) * yaw_factor
+            # joy_fwd is the raw joy axis value [0, vx_lim]; holosoma clips to ±0.3
+            # then maps to real walking speed internally (~0.5 m/s at clamp)
+            joy_fwd = self.vx_lim * (1.0 - math.exp(-self.exp_gain * dist)) * yaw_factor
 
             axes = [0.0] * 8
             buttons = [0] * 14
-            axes[1] = max(-1.0, min(1.0, -speed / self.vx_lim))
+            axes[1] = max(-1.0, min(1.0, -joy_fwd))
             axes[2] = max(-1.0, min(1.0, -wz / self.wz_lim))
             buttons[8] = 1
 

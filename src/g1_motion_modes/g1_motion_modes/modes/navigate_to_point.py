@@ -17,7 +17,7 @@ from g1_motion_modes.base import MotionModeBase
 class NavigateToPoint(MotionModeBase):
 
     name = "navigate_to_point"
-    description = "Navigate the robot to a pose visible in the camera image by 'clicking' on where you want to go. Since you will walk over to wherever you click, you MUST choose a point on the floor that doesn't intersect any obstacles. BE SURE TO CHOOSE A POINT THAT LEAVES SPACE BETWEEN THE ROBOT AND THE OBSTACLE."
+    description = "Navigate the robot to a point visible in the camera image. You MUST click on open floor space — NEVER on or near furniture, walls, or obstacles. Leave a gap (at least a body-width) between your click and any obstacle. If your goal is an object (e.g. a sofa), click on the floor IN FRONT of it, not on the object."
     parameter_schema = {
         "type": "object",
         "properties": {
@@ -29,7 +29,7 @@ class NavigateToPoint(MotionModeBase):
     }
     tool_spec = {
         "name": "navigate_to_point",
-        "description": "Navigate the robot to a point visible in the camera image. Specify pixel coordinates and the direction you want to face (using angle). BE SURE TO CHOOSE A POINT THAT LEAVES SPACE BETWEEN THE ROBOT AND THE OBSTACLE.",
+        "description": "Navigate the robot to a point visible in the camera image. Specify pixel coordinates and the direction you want to face (using angle). ALWAYS click on open floor — never on objects. Leave a gap from any obstacle.",
         "input_schema": parameter_schema,
     }
 

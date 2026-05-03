@@ -58,6 +58,8 @@ class DashboardServer:
         self._agent_running: bool = False
         self._mode: str = "agent"
 
+        self._nav_overlay: tuple[int, int, str] | None = None
+
         self._ws_clients: set[web.WebSocketResponse] = set()
         self._running = False
 
@@ -76,8 +78,27 @@ class DashboardServer:
     def stop(self) -> None:
         self._running = False
 
+    def set_nav_overlay(self, px: int, py: int, label: str) -> None:
+        with self._lock:
+            self._nav_overlay = (px, py, label)
+
+    def clear_nav_overlay(self) -> None:
+        with self._lock:
+            self._nav_overlay = None
+
     def update_frame(self, frame: np.ndarray) -> None:
         bgr = cv2.cvtColor(frame, cv2.COLOR_RGB2BGR)
+        with self._lock:
+            overlay = self._nav_overlay
+        if overlay is not None:
+            px, py, label = overlay
+            h, w = bgr.shape[:2]
+            if 0 <= px < w and 0 <= py < h:
+                color = (0, 255, 0)
+                cv2.drawMarker(bgr, (px, py), color, cv2.MARKER_CROSS, 30, 3)
+                cv2.circle(bgr, (px, py), 18, color, 2)
+                cv2.putText(bgr, label, (px + 22, py - 10),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
         _, buf = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, 80])
         b64 = base64.b64encode(buf).decode("utf-8")
         with self._lock:
