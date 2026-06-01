@@ -70,23 +70,21 @@ def generate_launch_description():
     # pelvis -> ... -> {mid360_link, camera}. The sim instead mounts both sensors on the
     # pelvis LINK, so we publish their poses directly as static TFs from pelvis (rest-pose
     # exact; the robot stays upright). Translations match serve_g1_ros.yaml's mounts.
-    lidar_tf = Node(
-        package="tf2_ros", executable="static_transform_publisher",
-        name="pelvis_mid360_tf", output="log",
-        arguments=["0", "0", "0.5", "0", "0", "0", "1", "pelvis", "mid360_link"])
+    # robot_state_publisher now owns pelvis -> ... -> {mid360_link, d435_link} because the
+    # sim feeds the waist joints (waist_yaw/roll/pitch=0). We only add the camera OPTICAL
+    # frame, which is NOT a URDF link: d435_link (ROS body, x-fwd) -> camera_color_optical_frame
+    # (z-fwd, x-right, y-down) = quat (qx,qy,qz,qw) = (-0.5, 0.5, -0.5, 0.5). use_sim_time=False
+    # since static transforms are timeless (avoids a bad latched stamp before /clock is up).
     cam_optical_tf = Node(
         package="tf2_ros", executable="static_transform_publisher",
-        name="pelvis_camera_optical_tf", output="log",
-        # camera looks +X (robot forward); ROS optical convention (z-fwd, x-right, y-down)
-        # relative to pelvis = quat (qx,qy,qz,qw) = (-0.5, 0.5, -0.5, 0.5).
-        arguments=["0.1", "0", "0.4", "-0.5", "0.5", "-0.5", "0.5",
-                   "pelvis", "camera_color_optical_frame"])
+        name="d435_optical_tf", output="log", parameters=[{"use_sim_time": False}],
+        arguments=["0", "0", "0", "-0.5", "0.5", "-0.5", "0.5",
+                   "d435_link", "camera_color_optical_frame"])
 
     return LaunchDescription([
         SetParameter(name="use_sim_time", value=True),
         agent_arg,
         robot_state,
-        lidar_tf,
         cam_optical_tf,
         rtab,
         nav2point,
