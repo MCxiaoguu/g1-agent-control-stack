@@ -1,0 +1,96 @@
+"""Sim bringup overlay — the bottom-layer swap for running the agent against Isaac Sim.
+
+Differences vs g1_agent.launch.py (real robot):
+  - NO livox_mid360 / realsense_d435i hardware drivers  (the sim publishes
+    /livox/lidar and the /camera/camera/* topics directly over ROS 2).
+  - NO joint_state_publisher  (the sim publishes /joint_states).
+  - use_sim_time:=true everywhere (the sim publishes /clock).
+  - agent_node (LLM brain) is OPT-IN via the `agent` arg (needs GEMINI_API_KEY);
+    default off so navigation can be driven directly through the motion_mode_manager
+    service without the LLM.
+
+Everything else (robot_state_publisher from the URDF, rtabmap SLAM, nav2point, the
+motion modes) is the SAME core code as the real robot — only the bottom layer changed.
+
+Launch (from a built /ros2_ws, source install/setup.bash first):
+    ros2 launch g1_agent_bringup g1_agent_sim.launch.py
+or directly without reinstalling:
+    ros2 launch src/g1_agent_bringup/launch/g1_agent_sim.launch.py
+"""
+
+import os
+
+from ament_index_python.packages import get_package_share_directory
+from launch import LaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.conditions import IfCondition
+from launch.launch_description_sources import PythonLaunchDescriptionSource
+from launch.substitutions import Command, LaunchConfiguration
+from launch_ros.actions import Node, SetParameter
+from launch_ros.parameter_descriptions import ParameterValue
+from launch_xml.launch_description_sources import XMLLaunchDescriptionSource
+
+
+def generate_launch_description():
+    nav_share = get_package_share_directory("g1_navigation")
+    motion_share = get_package_share_directory("g1_motion_modes")
+    brain_share = get_package_share_directory("g1_agent_brain")
+
+    urdf_path = os.path.join(nav_share, "urdf", "g1_29dof_with_hand_rev_1_0.urdf")
+    robot_description = ParameterValue(Command(["cat ", urdf_path]), value_type=str)
+
+    agent_arg = DeclareLaunchArgument("agent", default_value="false",
+                                      description="Start the LLM agent_node (needs GEMINI_API_KEY)")
+
+    robot_state = Node(
+        package="robot_state_publisher",
+        executable="robot_state_publisher",
+        name="robot_state_publisher",
+        output="screen",
+        parameters=[{"robot_description": robot_description, "publish_frequency": 50.0}],
+    )
+
+    rtab = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(os.path.join(nav_share, "launch", "rtab.launch.py")))
+    nav2point = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource(os.path.join(nav_share, "launch", "nav2point.launch.py")))
+    motion = IncludeLaunchDescription(
+        XMLLaunchDescriptionSource(os.path.join(motion_share, "launch", "motion_modes.launch.xml")))
+    agent = IncludeLaunchDescription(
+        XMLLaunchDescriptionSource(os.path.join(brain_share, "launch", "agent.launch.xml")),
+        condition=IfCondition(LaunchConfiguration("agent")))
+
+    foxglove = Node(
+        package="foxglove_bridge", executable="foxglove_bridge",
+        name="foxglove_bridge", output="log",
+        arguments=["--ros-args", "--log-level", "FATAL"])
+
+    # The sim g1.usd has a single torso_joint (not the URDF's waist_yaw/roll/pitch), so it
+    # never publishes those joint states and robot_state_publisher CANNOT build the chain
+    # pelvis -> ... -> {mid360_link, camera}. The sim instead mounts both sensors on the
+    # pelvis LINK, so we publish their poses directly as static TFs from pelvis (rest-pose
+    # exact; the robot stays upright). Translations match serve_g1_ros.yaml's mounts.
+    lidar_tf = Node(
+        package="tf2_ros", executable="static_transform_publisher",
+        name="pelvis_mid360_tf", output="log",
+        arguments=["0", "0", "0.5", "0", "0", "0", "1", "pelvis", "mid360_link"])
+    cam_optical_tf = Node(
+        package="tf2_ros", executable="static_transform_publisher",
+        name="pelvis_camera_optical_tf", output="log",
+        # camera looks +X (robot forward); ROS optical convention (z-fwd, x-right, y-down)
+        # relative to pelvis = quat (qx,qy,qz,qw) = (-0.5, 0.5, -0.5, 0.5).
+        arguments=["0.1", "0", "0.4", "-0.5", "0.5", "-0.5", "0.5",
+                   "pelvis", "camera_color_optical_frame"])
+
+    return LaunchDescription([
+        SetParameter(name="use_sim_time", value=True),
+        agent_arg,
+        robot_state,
+        lidar_tf,
+        cam_optical_tf,
+        rtab,
+        nav2point,
+        motion,
+        agent,
+        foxglove,
+    ])

@@ -2,6 +2,7 @@ from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch_xml.launch_description_sources import XMLLaunchDescriptionSource
+from launch_ros.actions import SetParameter
 from ament_index_python.packages import get_package_share_directory
 import os
 
@@ -40,8 +41,15 @@ def generate_launch_description():
     )
 
     return LaunchDescription([
+        # NOTE (2026-06-01): Force sim time for Isaac Sim integration. The sim
+        # publishes /clock and all agent nodes consume it, so RGB/depth/LiDAR/TF
+        # timestamps stay coherent even if the sim runs slower than real-time.
+        # This propagates to every node in the included launches (nav/motion/agent).
+        # UNTESTED so far — if SLAM/TF timing misbehaves this is the first knob to
+        # debug; set value=False to revert to wall-clock time for the real robot.
+        SetParameter(name='use_sim_time', value=True),
         agent_log_only_arg,
         nav_launch,
-        # motion_launch,
-        # agent_launch,
+        motion_launch,
+        agent_launch,
     ])
