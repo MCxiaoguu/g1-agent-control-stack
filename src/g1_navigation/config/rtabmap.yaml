@@ -4,14 +4,14 @@
     map_frame_id: map
     odom_frame_id: odom
     subscribe_rgbd: false
-    subscribe_rgb: true
-    subscribe_depth: true
+    subscribe_rgb: false       # sim-adapt: RGBD SLAM sync fails under QEMU; lidar-only (occupancy grid still from laser scans, Grid/Sensor=0)
+    subscribe_depth: false     # sim-adapt (revert both to true on real robot for visual loop-closure)
     subscribe_scan_cloud: true
-    subscribe_odom_info: true
+    subscribe_odom_info: false  # sim-adapt: sync the steady /rtabmap/odom instead of icp's intermittent /odom_info
     odom_sensor_sync: true
     approx_sync: true
     queue_size: 30
-    wait_for_transform: 0.2
+    wait_for_transform: 2.0   # sim-adapt: icp's odom->pelvis lags under QEMU; wait longer for it (was 0.2)
     delete_db_on_start: true
     Mem/IncrementalMemory: "true"
     Mem/InitWMWithAllNodes: "true"

@@ -51,7 +51,9 @@ def generate_launch_description():
     )
 
     rtab = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(os.path.join(nav_share, "launch", "rtab.launch.py")))
+        PythonLaunchDescriptionSource(os.path.join(nav_share, "launch", "rtab.launch.py")),
+        # Sim publishes exact /rtabmap/odom + odom->pelvis TF -> skip icp_odometry.
+        launch_arguments={"use_external_odom": "true"}.items())
     nav2point = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(os.path.join(nav_share, "launch", "nav2point.launch.py")))
     motion = IncludeLaunchDescription(

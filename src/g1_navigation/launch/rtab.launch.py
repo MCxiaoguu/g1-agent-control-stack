@@ -1,6 +1,8 @@
 from launch import LaunchDescription
-from launch.actions import ExecuteProcess, RegisterEventHandler
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, RegisterEventHandler
+from launch.conditions import UnlessCondition
 from launch.event_handlers import OnProcessExit
+from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 from ament_index_python.packages import get_package_share_directory
 import os
@@ -8,6 +10,11 @@ import os
 
 def generate_launch_description():
     g1_nav_share = get_package_share_directory("g1_navigation")
+
+    # When true (sim), the simulator publishes exact /rtabmap/odom + odom->base TF, so we
+    # skip icp_odometry (lidar ICP under-scales ground-dominated scans). Default false =
+    # real-robot lidar-ICP odometry. rtabmap/wait_for_odom consume /rtabmap/odom either way.
+    use_external_odom = LaunchConfiguration("use_external_odom")
 
     wait_for_camera = ExecuteProcess(
         cmd=[
@@ -46,6 +53,7 @@ def generate_launch_description():
         executable="icp_odometry",
         name="icp_odometry",
         output="screen",
+        condition=UnlessCondition(use_external_odom),
         arguments=['--ros-args', '--log-level', 'icp_odometry:=WARN'],
         parameters=[
             os.path.join(g1_nav_share, "config", "rtabmap_odom.yaml")
@@ -93,6 +101,7 @@ def generate_launch_description():
     )
 
     return LaunchDescription([
+        DeclareLaunchArgument("use_external_odom", default_value="false"),
         # ICP odometry needs lidar, so wait for that first
         wait_for_livox,
 
