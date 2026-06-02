@@ -7,7 +7,7 @@ from g1_agent_msgs.srv import ProjectPixel
 from geometry_msgs.msg import PoseStamped
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.qos import QoSProfile
-from sensor_msgs.msg import Joy
+from sensor_msgs.msg import CameraInfo, Joy
 from std_msgs.msg import ColorRGBA, Header
 from visualization_msgs.msg import Marker
 
@@ -53,6 +53,18 @@ class NavigateToPoint(MotionModeBase):
             callback_group=self._project_cb_group,
         )
 
+        # Detect the camera frame size from camera_info instead of hardcoding it, so Gemini's
+        # 0-1000 normalized coords map onto the actual image at any resolution (real robot or
+        # sim) with nothing to match by hand. Falls back to 512x384 until the first msg.
+        self._img_w, self._img_h = 512, 384
+        node.create_subscription(
+            CameraInfo, "/camera/camera/color/camera_info", self._cb_camera_info, qos
+        )
+
+    def _cb_camera_info(self, msg: CameraInfo):
+        if msg.width > 0 and msg.height > 0:
+            self._img_w, self._img_h = int(msg.width), int(msg.height)
+
     def _cb_joy(self, msg: Joy):
         if not self._active:
             return
@@ -74,9 +86,10 @@ class NavigateToPoint(MotionModeBase):
         has_angle = "angle" in params
         angle = float(params.get("angle", 0.0))
 
-        # normalization to ensure gemini coordinates correspond to camera image coordinates
-        pixel_x = int(x/1000*512)
-        pixel_y = int(y/1000*384)
+        # Map Gemini's 0-1000 normalized coords onto the ACTUAL camera image (from
+        # camera_info), not a hardcoded resolution -> correct goal at any camera size.
+        pixel_x = int(x / 1000 * self._img_w)
+        pixel_y = int(y / 1000 * self._img_h)
 
         req = ProjectPixel.Request()
         req.u = pixel_x

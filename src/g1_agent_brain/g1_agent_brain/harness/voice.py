@@ -6,7 +6,6 @@ import time
 import urllib.request
 
 import numpy as np
-import sounddevice as sd
 
 logger = logging.getLogger(__name__)
 
@@ -80,6 +79,9 @@ class VoiceListener:
             return time.monotonic() < self._mute_until
 
     def _recording_loop(self) -> None:
+        # Lazy import: only the local-mic path needs PortAudio, and CFFI fails to dlopen its
+        # versioned soname under QEMU. voice_mode=topic/remote must not require it at import.
+        import sounddevice as sd
         num_samples = int(self._chunk_duration * self._sample_rate)
 
         while not self._stop_event.is_set():

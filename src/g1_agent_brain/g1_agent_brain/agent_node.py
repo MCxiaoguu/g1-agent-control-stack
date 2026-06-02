@@ -212,7 +212,13 @@ class AgentNode(Node):
 
     def _handle_click(self, u: int, v: int, angle_deg: float) -> None:
         self.get_logger().info("Dashboard click: pixel=(%d,%d) angle=%.0f°" % (u, v, angle_deg))
-        params = {"x": int(u / 512 * 1000), "y": int(v / 384 * 1000)}
+        # The dashboard JS sends u,v in the camera image's natural pixels. Normalize by the
+        # actual frame size (not a hardcoded 512x384) so navigate_to_point maps it back to the
+        # right pixel at any resolution — real robot or sim.
+        frame = self._latest_frame
+        iw = frame.shape[1] if frame is not None else 512
+        ih = frame.shape[0] if frame is not None else 384
+        params = {"x": int(u / iw * 1000), "y": int(v / ih * 1000)}
         if angle_deg != 0.0:
             params["angle"] = angle_deg
 
