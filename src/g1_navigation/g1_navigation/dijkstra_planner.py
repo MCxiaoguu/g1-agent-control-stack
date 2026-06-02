@@ -2,7 +2,7 @@
 import math, heapq
 import rclpy
 from rclpy.node import Node
-from rclpy.qos import QoSProfile
+from rclpy.qos import QoSProfile, DurabilityPolicy
 from nav_msgs.msg import OccupancyGrid, Odometry, Path
 from geometry_msgs.msg import PoseStamped
 from std_msgs.msg import Header
@@ -57,7 +57,11 @@ class DijkstraPlanner(Node):
         self.declare_parameter('shortcut_enable',True)
         self.declare_parameter('turn_cost_gain',2.0)
         qos=QoSProfile(depth=10)
-        self.sub_map=self.create_subscription(OccupancyGrid,self.get_parameter('map_topic').value,self.cb_map,qos)
+        # rtabmap latches /map (TRANSIENT_LOCAL). A VOLATILE sub misses the latched grid and only
+        # catches sparse updates, so the planner frequently had no map and fell back to a straight
+        # line (no obstacle avoidance). Match the durability so we always have the current grid.
+        map_qos=QoSProfile(depth=1); map_qos.durability=DurabilityPolicy.TRANSIENT_LOCAL
+        self.sub_map=self.create_subscription(OccupancyGrid,self.get_parameter('map_topic').value,self.cb_map,map_qos)
         self.sub_odom=self.create_subscription(Odometry,self.get_parameter('odom_topic').value,self.cb_odom,qos)
         self.sub_goal=self.create_subscription(PoseStamped,self.get_parameter('goal_topic').value,self.cb_goal,qos)
         self.pub_path=self.create_publisher(Path,self.get_parameter('path_topic').value,qos)
@@ -73,13 +77,16 @@ class DijkstraPlanner(Node):
         self.last_path_pts=None
         self.last_path_frame=None
         self.last_goal_yaw=None
+        self.active_goal=None  # (gx,gy,goal_yaw,frame) of the live goal, so the timer can re-plan
         republish_rate=float(self.get_parameter('path_republish_rate').value)
         if republish_rate>0.0:
             self.create_timer(1.0/republish_rate,self.republish_path)
 
     def republish_path(self):
-        if self.last_path_pts is not None:
-            self.publish_path(self.last_path_pts,self.last_path_frame,goal_yaw=self.last_goal_yaw)
+        # Re-PLAN against the live map (cb_map keeps self.occ_inf current) rather than just
+        # re-emitting the cached path. This is the "locally updating" behaviour: a newly mapped
+        # obstacle (forklift discovered mid-approach) re-routes the path on the next tick.
+        self._plan()
 
     def cb_map(self,msg):
         self.map=msg
@@ -105,15 +112,23 @@ class DijkstraPlanner(Node):
         self.have_pose=True
 
     def cb_goal(self,msg):
-        if not self.have_pose:
-            self.get_logger().warn("No odom pose yet.")
-            return
         gx=float(msg.pose.position.x); gy=float(msg.pose.position.y)
         q=msg.pose.orientation
         siny=2*(q.w*q.z+q.x*q.y); cosy=1-2*(q.y*q.y+q.z*q.z)
         goal_yaw=math.atan2(siny,cosy)
+        # Remember the goal so the timer can RE-PLAN against the live map: an obstacle mapped
+        # after the goal was set (e.g. a forklift the robot only sees as it approaches) then
+        # re-routes the path mid-motion, instead of the robot following a stale straight line.
+        self.active_goal=(gx,gy,goal_yaw,msg.header.frame_id or 'map')
+        self._plan()
+
+    def _plan(self):
+        if self.active_goal is None: return
+        if not self.have_pose:
+            self.get_logger().warn("No odom pose yet."); return
+        gx,gy,goal_yaw,gframe=self.active_goal
         if self.map is None:
-            self.publish_path(self.line_points(self.px,self.py,gx,gy,msg.header.frame_id or 'map'),msg.header.frame_id or 'map',goal_yaw=goal_yaw)
+            self.publish_path(self.line_points(self.px,self.py,gx,gy,gframe),gframe,goal_yaw=goal_yaw)
             return
         sx,sy=self.world_to_grid(self.px,self.py)
         gx_i,gy_i=self.world_to_grid(gx,gy)
