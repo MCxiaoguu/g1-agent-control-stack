@@ -24,9 +24,9 @@
     RGBD/LinearUpdate: "0.05"
     RGBD/OptimizeFromGraphEnd: "false"
     Grid/FromDepth: "true"
-    Grid/3D: "true"
+    Grid/3D: "false"        # sim-adapt: 2D occupancy grid (was 3D voxels -> heavy under QEMU + a sparse/odd 2D projection in foxglove)
     Grid/RayTracing: "true"
-    Grid/RangeMax: "8.0"
+    Grid/RangeMax: "20.0"   # sim-adapt: was 8.0 -> the grid was only an 8 m blob (narrow); widen so a scan maps across the aisles/warehouse
     Grid/CellSize: "0.05"
     Grid/MaxObstacleHeight: "1.5"
     Grid/NormalsSegmentation: "true"
