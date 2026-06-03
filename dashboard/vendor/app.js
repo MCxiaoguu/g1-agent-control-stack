@@ -3,6 +3,7 @@ import { html, render, useState, useEffect, useRef, useCallback } from '/vendor/
 /* ===== Constants ===== */
 const PANELS = [
   { id: 'status', label: 'Status' },
+  { id: 'manual', label: 'Manual' },
   { id: 'tasks', label: 'Tasks' },
   { id: 'conv', label: 'Chat' },
   { id: 'actions', label: 'Actions' },
@@ -216,7 +217,94 @@ function RawPanel({ d }) {
   return html`<pre style="font-size:11px;line-height:1.5;white-space:pre-wrap">${d.memory_md || '—'}</pre>`;
 }
 
-const PANEL_COMPONENTS = { status: StatusPanel, tasks: TasksPanel, conv: ChatPanel, actions: ActionsPanel, objects: ObjectsPanel, raw: RawPanel };
+/* ===== Manual teleop panel (WASD move, QE turn) ===== */
+function ManualPanel({ send }) {
+  const pressed = useRef(new Set());
+  const enabledRef = useRef(false);
+  const [active, setActive] = useState([]);
+
+  const sendVel = useCallback(() => {
+    const k = pressed.current, L = 0.4, A = 0.6;
+    let vx = 0, vy = 0, vyaw = 0;
+    if (k.has('w')) vx += L;
+    if (k.has('s')) vx -= L;
+    if (k.has('a')) vy += L;   // strafe left = +vy
+    if (k.has('d')) vy -= L;   // strafe right = -vy
+    if (k.has('q')) vyaw += A;  // turn left (CCW) = +vyaw
+    if (k.has('e')) vyaw -= A;  // turn right (CW) = -vyaw
+    send({ cmd: 'teleop', vx, vy, vyaw });
+  }, [send]);
+
+  const press = useCallback((key) => {
+    if (pressed.current.has(key)) return;
+    if (!enabledRef.current) { enabledRef.current = true; send({ cmd: 'teleop_enable' }); }
+    pressed.current.add(key);
+    setActive([...pressed.current]);
+    sendVel();
+  }, [send, sendVel]);
+
+  const release = useCallback((key) => {
+    if (!pressed.current.delete(key)) return;
+    setActive([...pressed.current]);
+    sendVel();
+  }, [sendVel]);
+
+  useEffect(() => {
+    const KEYS = ['w', 'a', 's', 'd', 'q', 'e'];
+    function onKeyDown(e) {
+      if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+      const key = e.key.toLowerCase();
+      if (!KEYS.includes(key) || e.repeat) return;
+      e.preventDefault(); press(key);
+    }
+    function onKeyUp(e) {
+      const key = e.key.toLowerCase();
+      if (!KEYS.includes(key)) return;
+      e.preventDefault(); release(key);
+    }
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    // Re-send held velocity faster than the mode's watchdog so motion persists.
+    const iv = setInterval(() => { if (pressed.current.size) sendVel(); }, 100);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      clearInterval(iv);
+      pressed.current.clear();
+      if (enabledRef.current) {
+        send({ cmd: 'teleop', vx: 0, vy: 0, vyaw: 0 });
+        send({ cmd: 'teleop_disable' });
+        enabledRef.current = false;
+      }
+    };
+  }, [press, release, sendVel, send]);
+
+  const btnStyle = (key) => ({
+    width: '48px', height: '48px', margin: '3px', fontSize: '16px', fontWeight: 'bold',
+    borderRadius: '8px', border: '1px solid #444', cursor: 'pointer', userSelect: 'none', touchAction: 'none',
+    background: active.includes(key) ? '#4af' : '#222', color: active.includes(key) ? '#001' : '#ccc',
+  });
+  const btn = (key, label) => html`
+    <button style=${btnStyle(key)}
+      onMouseDown=${(e) => { e.preventDefault(); press(key); }} onMouseUp=${() => release(key)} onMouseLeave=${() => release(key)}
+      onTouchStart=${(e) => { e.preventDefault(); press(key); }} onTouchEnd=${(e) => { e.preventDefault(); release(key); }}>${label}</button>`;
+
+  return html`
+    <div style=${{ padding: '4px' }}>
+      <div style=${{ fontSize: '12px', color: '#999', marginBottom: '10px', lineHeight: 1.5 }}>
+        <b>WASD</b> move · <b>Q/E</b> turn. First key takes control and stops the agent; switch tabs to release.
+      </div>
+      <div style=${{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+        <div style=${{ display: 'flex' }}>${btn('q', 'Q')}${btn('w', 'W')}${btn('e', 'E')}</div>
+        <div style=${{ display: 'flex' }}>${btn('a', 'A')}${btn('s', 'S')}${btn('d', 'D')}</div>
+      </div>
+      <div style=${{ fontSize: '12px', color: '#888', marginTop: '12px', textAlign: 'center' }}>
+        held: ${active.map(k => k.toUpperCase()).join(' ') || '—'}
+      </div>
+    </div>`;
+}
+
+const PANEL_COMPONENTS = { status: StatusPanel, manual: ManualPanel, tasks: TasksPanel, conv: ChatPanel, actions: ActionsPanel, objects: ObjectsPanel, raw: RawPanel };
 
 /* ===== Command Center ===== */
 function CommandCenter({ send, data }) {
@@ -373,7 +461,7 @@ function CameraPanel({ data, send }) {
 }
 
 /* ===== Panels area with drag-and-drop ===== */
-function PanelsArea({ data, pinned, activeTab, onPin, onUnpin, onSetActive, startDrag, areaRef, barRef, insertIdx, overBar }) {
+function PanelsArea({ data, send, pinned, activeTab, onPin, onUnpin, onSetActive, startDrag, areaRef, barRef, insertIdx, overBar }) {
   const tabs = PANELS.filter(p => !pinned.includes(p.id));
   const validActive = tabs.find(t => t.id === activeTab) ? activeTab : (tabs[0] || {}).id;
 
@@ -381,7 +469,7 @@ function PanelsArea({ data, pinned, activeTab, onPin, onUnpin, onSetActive, star
     <div class="panels-area" ref=${areaRef}>
       ${pinned.map((id, i) => html`
         ${insertIdx === i && html`<div class="insert-bar" />`}
-        <${PinnedPanel} key=${id} id=${id} data=${data} onClose=${() => onUnpin(id)}
+        <${PinnedPanel} key=${id} id=${id} data=${data} send=${send} onClose=${() => onUnpin(id)}
           onGrab=${(e) => startDrag(e, id, 'pinned')} />
       `)}
       ${insertIdx === pinned.length && html`<div class="insert-bar" />`}
@@ -395,7 +483,7 @@ function PanelsArea({ data, pinned, activeTab, onPin, onUnpin, onSetActive, star
             `)}
           </div>
           <div class="tab-body">
-            ${validActive && html`<${PANEL_COMPONENTS[validActive]} d=${data} />`}
+            ${validActive && html`<${PANEL_COMPONENTS[validActive]} d=${data} send=${send} />`}
           </div>
         </div>
       `}
@@ -403,7 +491,7 @@ function PanelsArea({ data, pinned, activeTab, onPin, onUnpin, onSetActive, star
   `;
 }
 
-function PinnedPanel({ id, data, onClose, onGrab }) {
+function PinnedPanel({ id, data, send, onClose, onGrab }) {
   const Comp = PANEL_COMPONENTS[id];
   return html`
     <div class="pnl">
@@ -411,7 +499,7 @@ function PinnedPanel({ id, data, onClose, onGrab }) {
         <span class="pnl-title">${panelLabel(id)}</span>
         <button class="pnl-close" onMouseDown=${e => e.stopPropagation()} onClick=${onClose}>×</button>
       </div>
-      <div class="pnl-body">${Comp && html`<${Comp} d=${data} />`}</div>
+      <div class="pnl-body">${Comp && html`<${Comp} d=${data} send=${send} />`}</div>
     </div>
   `;
 }
@@ -458,7 +546,7 @@ function App() {
       <${CameraPanel} data=${data} send=${send} />
       <div class="sidebar">
         <${CommandCenter} send=${send} data=${data} />
-        <${PanelsArea} data=${data} pinned=${pinned} activeTab=${activeTab}
+        <${PanelsArea} data=${data} send=${send} pinned=${pinned} activeTab=${activeTab}
           onPin=${(id, idx) => onDrop({ action: 'pin', id, index: idx })}
           onUnpin=${(id) => onDrop({ action: 'unpin', id })}
           onSetActive=${setActiveTab}

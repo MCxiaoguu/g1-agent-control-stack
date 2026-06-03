@@ -9,6 +9,8 @@ Bidirectional WebSocket protocol:
     {"cmd": "click", "u": int, "v": int,
      "angle_deg": float}                          -- manual click-to-pose
     {"cmd": "set_mode", "mode": "agent"|"manual"} -- switch control mode
+    {"cmd": "teleop", "vx", "vy", "vyaw"}         -- manual base velocity (WASD/QE)
+    {"cmd": "teleop_enable"|"teleop_disable"}     -- take / release manual teleop
 """
 
 import asyncio
@@ -188,6 +190,16 @@ class DashboardServer:
             text = json.dumps({"u": u, "v": v, "angle_deg": angle_deg})
             if self._command_callback is not None:
                 self._command_callback("click", text)
+            return
+
+        if cmd == "teleop":
+            payload = json.dumps({
+                "vx": float(msg.get("vx", 0.0)),
+                "vy": float(msg.get("vy", 0.0)),
+                "vyaw": float(msg.get("vyaw", 0.0)),
+            })
+            if self._command_callback is not None:
+                self._command_callback("teleop", payload)
             return
 
         text = msg.get("text", "")

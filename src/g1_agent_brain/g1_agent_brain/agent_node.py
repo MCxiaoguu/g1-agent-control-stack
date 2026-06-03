@@ -22,6 +22,7 @@ import rclpy
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.node import Node
 from rclpy.qos import QoSProfile
+from geometry_msgs.msg import Twist
 from sensor_msgs.msg import Image
 from std_msgs.msg import Empty, String
 
@@ -187,6 +188,10 @@ class AgentNode(Node):
             ActivateMode, "/motion_mode_manager/activate_mode",
             callback_group=self._click_cb_group)
 
+        # Manual teleop (dashboard Manual tab): velocity -> /g1_teleop/cmd -> manual_teleop mode.
+        self._teleop_pub = self.create_publisher(Twist, "/g1_teleop/cmd", 10)
+        self._teleop_active = False
+
         self.create_subscription(Empty, '~/start', self._start_callback, 1)
         self.create_subscription(Empty, '~/stop', self._stop_callback, 1)
 
@@ -209,6 +214,13 @@ class AgentNode(Node):
                 args=(int(data["u"]), int(data["v"]), float(data["angle_deg"])),
                 daemon=True,
             ).start()
+        elif cmd == "teleop":
+            data = json.loads(text)
+            self._publish_teleop(float(data["vx"]), float(data["vy"]), float(data["vyaw"]))
+        elif cmd == "teleop_enable":
+            threading.Thread(target=self._handle_teleop_enable, daemon=True).start()
+        elif cmd == "teleop_disable":
+            threading.Thread(target=self._handle_teleop_disable, daemon=True).start()
 
     def _handle_click(self, u: int, v: int, angle_deg: float) -> None:
         self.get_logger().info("Dashboard click: pixel=(%d,%d) angle=%.0f°" % (u, v, angle_deg))
@@ -221,24 +233,47 @@ class AgentNode(Node):
         params = {"x": int(u / iw * 1000), "y": int(v / ih * 1000)}
         if angle_deg != 0.0:
             params["angle"] = angle_deg
+        if self._activate_mode("navigate_to_point", json.dumps(params)):
+            self.get_logger().info("Dashboard click: navigate_to_point activated")
 
+    def _activate_mode(self, mode_name: str, params_json: str) -> bool:
         req = ActivateMode.Request()
-        req.mode_name = "navigate_to_point"
-        req.parameters_json = json.dumps(params)
-
+        req.mode_name = mode_name
+        req.parameters_json = params_json
         future = self._click_activate_client.call_async(req)
         deadline = time.monotonic() + 5.0
         while not future.done() and time.monotonic() < deadline:
             time.sleep(0.01)
-
         if not future.done() or future.result() is None:
-            self.get_logger().error("Dashboard click: activate_mode timed out")
-            return
+            self.get_logger().error("activate_mode(%s) timed out" % mode_name)
+            return False
         resp = future.result()
         if not resp.success:
-            self.get_logger().error("Dashboard click: activate_mode failed: %s" % resp.message)
-            return
-        self.get_logger().info("Dashboard click: navigate_to_point activated")
+            self.get_logger().error("activate_mode(%s) failed: %s" % (mode_name, resp.message))
+            return False
+        return True
+
+    # --- manual teleop (dashboard Manual tab: WASD move, QE turn) ---
+
+    def _publish_teleop(self, vx: float, vy: float, vyaw: float) -> None:
+        msg = Twist()
+        msg.linear.x = vx
+        msg.linear.y = vy
+        msg.angular.z = vyaw
+        self._teleop_pub.publish(msg)
+
+    def _handle_teleop_enable(self) -> None:
+        # Stop the autonomous loop first so it can't fight manual control, then take the base.
+        self._stop_callback(Empty())
+        if self._activate_mode("manual_teleop", "{}"):
+            self._teleop_active = True
+            self.get_logger().info("Dashboard: manual_teleop activated (agent loop stopped)")
+
+    def _handle_teleop_disable(self) -> None:
+        self._publish_teleop(0.0, 0.0, 0.0)
+        self._activate_mode("no_op", "")
+        self._teleop_active = False
+        self.get_logger().info("Dashboard: manual_teleop released")
 
     # --- start / stop ---
 
