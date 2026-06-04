@@ -1,9 +1,9 @@
 import logging
 from typing import Callable
 
-from g1_agent_brain.high_level.bridge import BridgeClient
 from g1_agent_brain.high_level.memory import Memory
 from g1_agent_brain.high_level.task import PlanResult, Subtask
+from g1_agent_brain.tts import TextToSpeech
 from g1_agent_brain.dashboard_server import DashboardServer
 
 logger = logging.getLogger(__name__)
@@ -20,24 +20,17 @@ class DummyPlanner:
     def __init__(
         self,
         memory: Memory,
-        bridge_host: str,
-        bridge_port: int,
+        tts: TextToSpeech | None,
         dashboard: DashboardServer,
         **kwargs,
     ):
         self._memory = memory
-        self._bridge = BridgeClient(bridge_host, bridge_port)
+        self._tts = tts
         self._dashboard = dashboard
         self._last_conversation_len = 0
         self._completion_announced = False
 
     def initialize(self) -> None:
-        try:
-            self._bridge.connect()
-            self._bridge.call({"cmd": "ping"})
-            logger.info("DummyPlanner bridge connected")
-        except ConnectionRefusedError:
-            logger.error("Bridge not running — start lerobot_bridge.py first")
         logger.info("DummyPlanner initialized")
 
     def run_planning_cycle(
@@ -93,13 +86,13 @@ class DummyPlanner:
         return None
 
     def _speak(self, text: str) -> float:
-        pass
-        # try:
-        #     resp = self._bridge.call({"cmd": "speak", "text": text})
-        #     return resp.get("duration", 0.0)
-        # except Exception:
-        #     logger.warning("Bridge speak failed", exc_info=True)
-        #     return 0.0
+        if self._tts is None:
+            return 0.0
+        try:
+            return self._tts.speak(text)
+        except Exception:
+            logger.warning("TTS speak failed", exc_info=True)
+            return 0.0
 
     def _push_dashboard(self, motion: str, speech: str | None = None) -> None:
         self._dashboard.update_state(

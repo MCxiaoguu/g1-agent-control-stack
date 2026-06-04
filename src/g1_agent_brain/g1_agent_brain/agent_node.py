@@ -34,6 +34,7 @@ from g1_agent_brain.low_level.low_level_agent import LowLevelAgent
 from g1_agent_brain.harness.voice import RemoteVoiceListener, RosTopicVoiceListener, VoiceListener
 from g1_agent_brain.dashboard_server import DashboardServer
 from g1_agent_brain.perception.slam_detection_loop import SlamDetectionLoop
+from g1_agent_brain.tts import TextToSpeech
 
 logger = logging.getLogger(__name__)
 
@@ -46,9 +47,8 @@ class AgentNode(Node):
         self.declare_parameter('model', 'gemini-robotics-er-1.6-preview')
         self.declare_parameter('replan_interval', 2.0)
         self.declare_parameter('log_level', 'INFO')
-        self.declare_parameter('bridge_host', '127.0.0.1')
-        self.declare_parameter('bridge_port', 9876)
         self.declare_parameter('camera_topic', '/camera/camera/color/image_raw')
+        self.declare_parameter('dds_interface', '')
         self.declare_parameter('agent_log_only', False)
         self.declare_parameter('voice_mode', 'topic')
         self.declare_parameter('mic_server_url', 'http://192.168.123.100:8089')
@@ -60,9 +60,8 @@ class AgentNode(Node):
         model = self.get_parameter('model').get_parameter_value().string_value
         self._replan_interval = self.get_parameter('replan_interval').get_parameter_value().double_value
         log_level = self.get_parameter('log_level').get_parameter_value().string_value
-        bridge_host = self.get_parameter('bridge_host').get_parameter_value().string_value
-        bridge_port = self.get_parameter('bridge_port').get_parameter_value().integer_value
         camera_topic = self.get_parameter('camera_topic').get_parameter_value().string_value
+        dds_interface = self.get_parameter('dds_interface').get_parameter_value().string_value
         agent_log_only = self.get_parameter('agent_log_only').get_parameter_value().bool_value
         voice_mode = self.get_parameter('voice_mode').get_parameter_value().string_value
         mic_server_url = self.get_parameter('mic_server_url').get_parameter_value().string_value
@@ -84,7 +83,7 @@ class AgentNode(Node):
             ]
             logging.getLogger().setLevel(logging.WARNING)
             logging.getLogger("g1_agent").setLevel(getattr(logging, log_level))
-            logging.getLogger("bridge").setLevel(getattr(logging, log_level))
+            logging.getLogger("tts").setLevel(getattr(logging, log_level))
         for name in noisy_loggers:
             logging.getLogger(name).setLevel(logging.WARNING)
 
@@ -122,12 +121,18 @@ class AgentNode(Node):
             self.get_logger().info("Voice mode: ROS topic ~/user_input")
         self.create_subscription(String, '~/user_input', self._user_input_callback, 10)
 
+        try:
+            self._tts = TextToSpeech(dds_interface=dds_interface)
+            self.get_logger().info("TTS initialized (DDS interface: %s)", dds_interface or "default")
+        except Exception as e:
+            self.get_logger().warn("TTS initialization failed: %s — speech disabled", e)
+            self._tts = None
+
         use_dummy = self.get_parameter('dummy_planner').get_parameter_value().bool_value
         if use_dummy:
             self._planner = DummyPlanner(
                 memory=self._memory,
-                bridge_host=bridge_host,
-                bridge_port=bridge_port,
+                tts=self._tts,
                 dashboard=self._dashboard,
             )
             self._planner.initialize()
@@ -138,8 +143,7 @@ class AgentNode(Node):
                 model=model,
                 memory=self._memory,
                 listener=self._listener,
-                bridge_host=bridge_host,
-                bridge_port=bridge_port,
+                tts=self._tts,
                 dashboard=self._dashboard,
                 get_camera_frame_fn=self.get_camera_frame,
             )

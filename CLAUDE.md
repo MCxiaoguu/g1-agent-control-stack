@@ -41,6 +41,8 @@
 ## Code Style
 - Refer to official ROS 2 [code style guide](https://docs.ros.org/en/rolling/The-ROS2-Project/Contributing/Code-Style-Language-Versions.html).
 - Follow the existing project coding style for all legacy code to maintain consistency. Apply updated best practices only to new nodes or when refactoring code.
+- no inline imports, put them at the top
+- no if/else or try/except gated imports
 
 ## Performance
 - Prefer C++ over Python for performance-critical nodes with high-frequency control loops and high-bandwidth data. Python works well for example for tooling, high-level orchestration, testing and prototyping.
@@ -76,3 +78,6 @@
 IMPLEMENTATION RULES:
 Strict have import only on the top of the file. no if-based of try-execept based import. 
 Double check the safety considering any default scenario. 
+Don't remove documentation code/printouts unless specifically asked to clean something up.
+Humans need to be able to read and understand your code.
+When a human asks you multiple questions, answer all of them. If you are only asked a question but not asked to take action (e.g. change code), don't assume the user wants you to change something--just answer the question.

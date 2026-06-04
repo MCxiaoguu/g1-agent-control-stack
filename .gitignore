@@ -13,3 +13,4 @@ artifacts/memory/*
 **/install/
 models/*
 notebooks
+TensorRT-*.tar.gz

@@ -1,17 +1,30 @@
-"""Navigate-to-point motion mode: projects pixel to map pose, sends to nav2point, relays Joy commands."""
+"""Navigate-to-point motion mode: projects pixel to map pose, plans path via dijkstra, follows path with pure pursuit."""
 
 import math
 import time
 
 from g1_agent_msgs.srv import ProjectPixel
 from geometry_msgs.msg import PoseStamped
+from nav_msgs.msg import Odometry, Path
 from rclpy.callback_groups import MutuallyExclusiveCallbackGroup
 from rclpy.qos import QoSProfile
-from sensor_msgs.msg import CameraInfo, Joy
+from sensor_msgs.msg import CameraInfo
 from std_msgs.msg import ColorRGBA, Header
 from visualization_msgs.msg import Marker
 
-from g1_motion_modes.base import MotionModeBase
+from g1_motion_modes.base import NOOP_ACTION, MotionModeBase
+
+
+def _yaw_from_quat(x, y, z, w):
+    return math.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
+
+
+def _wrap_angle(a):
+    while a > math.pi:
+        a -= 2 * math.pi
+    while a < -math.pi:
+        a += 2 * math.pi
+    return a
 
 
 class NavigateToPoint(MotionModeBase):
@@ -33,15 +46,38 @@ class NavigateToPoint(MotionModeBase):
         "input_schema": parameter_schema,
     }
 
+    # Path-following parameters (same defaults as the old nav2point node)
+    _LOOKAHEAD = 0.5
+    _GOAL_TOLERANCE = 0.50
+    _GOAL_YAW_TOLERANCE = 0.7854
+    _EXP_GAIN = 0.8
+    _YAW_KP = 1.5
+    _VX_LIMIT = 0.6
+    _VY_LIMIT = 0.6
+    _WZ_LIMIT = 0.5
+
     def __init__(self, node, config):
         super().__init__(node, config)
         qos = QoSProfile(depth=10)
-        self._sub_joy = node.create_subscription(
-            Joy, "/g1_nav2point/auto_joy", self._cb_joy, qos
+
+        # Odometry subscription for current pose
+        self._sub_odom = node.create_subscription(
+            Odometry, "/rtabmap/odom", self._cb_odom, qos
         )
-        self._latest_joy = None
-        self._goal_reached = False
+        self._x = 0.0
+        self._y = 0.0
+        self._yaw = 0.0
+        self._have_pose = False
+
+        # Path subscription (from dijkstra_planner)
+        self._sub_path = node.create_subscription(
+            Path, "/g1_nav2point/path", self._cb_path, qos
+        )
+        self._path = []
+        self._goal_yaw = None
+
         self._active = False
+        self._goal_reached = False
 
         self._pub_goal = None
         self._pub_marker = None
@@ -65,20 +101,34 @@ class NavigateToPoint(MotionModeBase):
         if msg.width > 0 and msg.height > 0:
             self._img_w, self._img_h = int(msg.width), int(msg.height)
 
-    def _cb_joy(self, msg: Joy):
+    def _cb_odom(self, msg: Odometry):
+        self._x = float(msg.pose.pose.position.x)
+        self._y = float(msg.pose.pose.position.y)
+        q = msg.pose.pose.orientation
+        self._yaw = _yaw_from_quat(q.x, q.y, q.z, q.w)
+        self._have_pose = True
+
+    def _cb_path(self, msg: Path):
         if not self._active:
             return
-        self._latest_joy = msg
-        if len(msg.axes) >= 3:
-            if all(abs(msg.axes[i]) < 0.01 for i in range(3)) and not any(msg.buttons):
-                self._goal_reached = True
+        new_path = [(p.pose.position.x, p.pose.position.y) for p in msg.poses]
+        old_goal = self._path[-1] if self._path else None
+        new_goal = new_path[-1] if new_path else None
+        self._path = new_path
+        if new_goal != old_goal:
+            self._goal_reached = False
+        self._goal_yaw = None
+        if msg.poses:
+            q = msg.poses[-1].pose.orientation
+            self._goal_yaw = _yaw_from_quat(q.x, q.y, q.z, q.w)
 
     def is_available(self) -> bool:
         return self._project_client.service_is_ready()
 
     def activate(self, params: dict) -> bool:
         self._goal_reached = False
-        self._latest_joy = None
+        self._path = []
+        self._goal_yaw = None
         self._active = True
 
         x = int(params.get("x", 0))
@@ -86,8 +136,7 @@ class NavigateToPoint(MotionModeBase):
         has_angle = "angle" in params
         angle = float(params.get("angle", 0.0))
 
-        # Map Gemini's 0-1000 normalized coords onto the ACTUAL camera image (from
-        # camera_info), not a hardcoded resolution -> correct goal at any camera size.
+        # Map Gemini's 0-1000 normalized coords onto the ACTUAL camera image
         pixel_x = int(x / 1000 * self._img_w)
         pixel_y = int(y / 1000 * self._img_h)
 
@@ -147,19 +196,84 @@ class NavigateToPoint(MotionModeBase):
             self._node.destroy_publisher(self._pub_goal)
             self._pub_goal = None
         self._goal_pose = None
-        self._latest_joy = None
+        self._path = []
+        self._goal_yaw = None
         self._goal_reached = False
 
+    def _find_target_point(self):
+        """Pure-pursuit lookahead: find the point on the path at _LOOKAHEAD distance ahead."""
+        if not self._path:
+            return None
+
+        # Find closest point on path
+        best_idx = 0
+        best_dist = math.hypot(self._path[0][0] - self._x, self._path[0][1] - self._y)
+        for i in range(1, len(self._path)):
+            d = math.hypot(self._path[i][0] - self._x, self._path[i][1] - self._y)
+            if d < best_dist:
+                best_dist = d
+                best_idx = i
+
+        # Walk forward along path until lookahead distance is reached
+        target_idx = best_idx
+        accum = 0.0
+        for i in range(best_idx, len(self._path) - 1):
+            seg = math.hypot(
+                self._path[i + 1][0] - self._path[i][0],
+                self._path[i + 1][1] - self._path[i][1],
+            )
+            accum += seg
+            target_idx = i + 1
+            if accum >= self._LOOKAHEAD:
+                break
+
+        return self._path[target_idx]
+
     def tick(self) -> dict | None:
-        if self._latest_joy is None:
+        if not self._active or not self._have_pose:
             return None
-        msg = self._latest_joy
-        if len(msg.axes) < 3:
+
+        if not self._path:
             return None
-        lx = float(msg.axes[0])
-        ly = -float(msg.axes[1])
-        rx = float(msg.axes[2])
-        return {"lx": lx, "ly": ly, "rx": rx, "ry": 0.0}
+
+        if self._goal_reached:
+            return NOOP_ACTION.copy()
+
+        # Check if we've reached the goal position
+        dist_goal = math.hypot(self._path[-1][0] - self._x, self._path[-1][1] - self._y)
+
+        if dist_goal <= self._GOAL_TOLERANCE:
+            # Position reached — check yaw
+            if self._goal_yaw is not None:
+                goal_yaw_err = _wrap_angle(self._goal_yaw - self._yaw)
+                if abs(goal_yaw_err) <= self._GOAL_YAW_TOLERANCE:
+                    self._goal_reached = True
+                    return NOOP_ACTION.copy()
+                # Rotate in place to match goal yaw
+                wz = max(-self._WZ_LIMIT, min(self._WZ_LIMIT, self._YAW_KP * goal_yaw_err))
+                return {"navigate_cmd": [0.0, 0.0, wz], "base_height_command": 0.78}
+            else:
+                self._goal_reached = True
+                return NOOP_ACTION.copy()
+
+        # Pure-pursuit path following
+        target = self._find_target_point()
+        if target is None:
+            return None
+
+        dx = target[0] - self._x
+        dy = target[1] - self._y
+        desired_yaw = math.atan2(dy, dx)
+        yaw_err = _wrap_angle(desired_yaw - self._yaw)
+
+        wz = max(-self._WZ_LIMIT, min(self._WZ_LIMIT, self._YAW_KP * yaw_err))
+
+        # Scale forward velocity by yaw alignment and distance (exponential approach)
+        yaw_factor = max(0.0, 1.0 - abs(yaw_err) / (math.pi / 2.0))
+        dist = math.hypot(dx, dy)
+        vx = self._VX_LIMIT * (1.0 - math.exp(-self._EXP_GAIN * dist)) * yaw_factor
+
+        return {"navigate_cmd": [vx, 0.0, wz], "base_height_command": 0.78}
 
     def is_finished(self) -> bool:
         return self._goal_reached

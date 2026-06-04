@@ -1,0 +1,11 @@
+.git
+build/
+install/
+log/
+.claude
+.pytest_cache
+__pycache__
+notebooks
+models/
+artifacts/
+docs/

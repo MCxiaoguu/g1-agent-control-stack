@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!--
+  FastDDS (rmw_fastrtps_cpp) transport profile: UDPv4 only, shared-memory OFF.
+
+  Why: the sim and agent containers run with `ipc: host`, so they share the
+  host's /dev/shm. FastDDS's default shared-memory transport then fails to
+  create/lock its segment files ("RTPS_TRANSPORT_SHM Error ... open_and_lock_
+  file failed"), which breaks discovery between the two containers. Forcing
+  UDPv4-only sidesteps SHM entirely; UDP multicast discovery + unicast data
+  work fine across the shared host network namespace.
+
+  Applied to both services via FASTRTPS_DEFAULT_PROFILES_FILE in
+  docker-compose.yml. is_default_profile="true" makes it apply to every
+  participant without per-entity profile names.
+-->
+<dds xmlns="http://www.eprosima.com/XMLSchemas/fastRTPS_Profiles">
+  <profiles>
+    <transport_descriptors>
+      <transport_descriptor>
+        <transport_id>udp_only</transport_id>
+        <type>UDPv4</type>
+      </transport_descriptor>
+    </transport_descriptors>
+    <participant profile_name="udp_only_participant" is_default_profile="true">
+      <rtps>
+        <userTransports>
+          <transport_id>udp_only</transport_id>
+        </userTransports>
+        <useBuiltinTransports>false</useBuiltinTransports>
+      </rtps>
+    </participant>
+  </profiles>
+</dds>

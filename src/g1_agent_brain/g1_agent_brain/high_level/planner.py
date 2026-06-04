@@ -6,8 +6,8 @@ import numpy as np
 from google import genai
 from google.genai import types
 
-from g1_agent_brain.high_level.bridge import BridgeClient
 from g1_agent_brain.high_level.memory import Memory
+from g1_agent_brain.tts import TextToSpeech
 from g1_agent_brain.high_level.prompts import SYSTEM_PROMPT, build_prompt, build_tools
 from g1_agent_brain.high_level.task import PlanResult, Subtask
 from g1_agent_brain.dashboard_server import DashboardServer
@@ -33,8 +33,7 @@ class HighLevelPlanner:
         model: str,
         memory: Memory,
         listener,
-        bridge_host: str,
-        bridge_port: int,
+        tts: TextToSpeech | None,
         dashboard: DashboardServer,
         get_camera_frame_fn: Callable,
     ):
@@ -42,7 +41,7 @@ class HighLevelPlanner:
         self._model_name = model
         self._memory = memory
         self._listener = listener
-        self._bridge = BridgeClient(bridge_host, bridge_port)
+        self._tts = tts
         self._dashboard = dashboard
         self._get_camera_frame = get_camera_frame_fn
         self._client = None
@@ -57,12 +56,6 @@ class HighLevelPlanner:
                 function_calling_config=types.FunctionCallingConfig(mode="ANY"),
             ),
         )
-        try:
-            self._bridge.connect()
-            self._bridge.call({"cmd": "ping"})
-            logger.info("Bridge connected")
-        except ConnectionRefusedError:
-            logger.error("Bridge not running — start lerobot_bridge.py first")
         logger.info("HighLevelPlanner initialized with model %s", self._model_name)
 
     def run_planning_cycle(
@@ -237,11 +230,13 @@ class HighLevelPlanner:
         )
 
     def _speak(self, text: str) -> float:
+        if self._tts is None:
+            logger.warning("TTS not available, skipping speech: %s", text)
+            return 0.0
         try:
-            resp = self._bridge.call({"cmd": "speak", "text": text})
-            return resp.get("duration", 0.0)
+            return self._tts.speak(text)
         except Exception:
-            logger.warning("Bridge speak failed", exc_info=True)
+            logger.warning("TTS speak failed", exc_info=True)
             return 0.0
 
     def _push_dashboard(self, motion: str, speech: str | None) -> None:

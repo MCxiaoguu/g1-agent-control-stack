@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
-"""MotionModeManager — owns the control loop, bridge connection, and all mode instances."""
+"""MotionModeManager — owns the 50Hz control loop, SONIC publisher, and all mode instances."""
 
 import importlib
 import inspect
 import json
 import pkgutil
-import socket
 
+import msgpack
 import rclpy
 from g1_agent_msgs.msg import MotionModeInfo, MotionModeList, MotionModeStatus
 from g1_agent_msgs.srv import ActivateMode
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from std_msgs.msg import ByteMultiArray
 
 from g1_motion_modes import modes as modes_package
 from g1_motion_modes.base import NOOP_ACTION, MotionModeBase, NoOpMode
@@ -22,16 +23,8 @@ class MotionModeManager(Node):
     def __init__(self):
         super().__init__("motion_mode_manager")
 
-        self.declare_parameter("bridge_host", "127.0.0.1")
-        self.declare_parameter("bridge_port", 9876)
-        self.declare_parameter("control_rate_hz", 20.0)
-
-        self._bridge_host = self.get_parameter("bridge_host").value
-        self._bridge_port = self.get_parameter("bridge_port").value
+        self.declare_parameter("control_rate_hz", 50.0)
         control_rate = self.get_parameter("control_rate_hz").value
-
-        self._sock = None
-        self._connect_bridge()
 
         self._no_op = NoOpMode()
         self._active_mode = self._no_op
@@ -48,6 +41,7 @@ class MotionModeManager(Node):
 
         self._pub_available = self.create_publisher(MotionModeList, "~/available_modes", transient_qos)
         self._pub_status = self.create_publisher(MotionModeStatus, "~/status", reliable_qos)
+        self._sonic_pub = self.create_publisher(ByteMultiArray, "ControlPolicy/upper_body_pose", reliable_qos)
         self.create_service(ActivateMode, "~/activate_mode", self._handle_activate)
         self.create_timer(1.0 / control_rate, self._tick)
         self.create_timer(2.0, self._publish_available)
@@ -56,39 +50,15 @@ class MotionModeManager(Node):
         self._publish_status(MotionModeStatus.IDLE, "ready")
         self.get_logger().info(
             f"MotionModeManager: {len(self._modes)} modes loaded, "
-            f"bridge={self._bridge_host}:{self._bridge_port}, rate={control_rate}Hz"
+            f"publishing to ControlPolicy/upper_body_pose at {control_rate}Hz"
         )
 
-    def _connect_bridge(self):
-        try:
-            self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            self._sock.connect((self._bridge_host, self._bridge_port))
-            self.get_logger().info(f"Connected to bridge at {self._bridge_host}:{self._bridge_port}")
-        except ConnectionRefusedError:
-            self.get_logger().warn(f"Bridge not available at {self._bridge_host}:{self._bridge_port}")
-            self._sock = None
-
-    def _send_to_bridge(self, action: dict):
-        payload = {"cmd": "motion", **action}
-        if self._sock is None:
-            self._connect_bridge()
-            if self._sock is None:
-                return
-        try:
-            self._sock.sendall(json.dumps(payload).encode() + b"\n")
-            self._recv_line()
-        except (ConnectionResetError, BrokenPipeError, OSError):
-            self.get_logger().warn("Bridge connection lost, reconnecting")
-            self._sock = None
-            self._connect_bridge()
-
-    def _recv_line(self):
-        buf = b""
-        while b"\n" not in buf:
-            data = self._sock.recv(65536)
-            if not data:
-                raise ConnectionError("bridge closed")
-            buf += data
+    def _publish_to_sonic(self, action: dict):
+        payload = {k: v for k, v in action.items() if v is not None}
+        payload.setdefault("locomotion_mode", 0)
+        msg = ByteMultiArray()
+        msg.data = list(msgpack.packb(payload))
+        self._sonic_pub.publish(msg)
 
     def _discover_modes(self):
         for importer, modname, ispkg in pkgutil.iter_modules(modes_package.__path__):
@@ -187,7 +157,7 @@ class MotionModeManager(Node):
             self._active_mode = self._no_op
             self._stale_mode = self._no_op
             self._publish_status(MotionModeStatus.FINISHED, "mode completed")
-            self._send_to_bridge(NOOP_ACTION)
+            self._publish_to_sonic(NOOP_ACTION)
             return
 
         action = self._active_mode.tick()
@@ -195,16 +165,14 @@ class MotionModeManager(Node):
             if self._stale_mode is not self._no_op:
                 self._stale_mode.deactivate()
                 self._stale_mode = self._no_op
-            self._send_to_bridge(action)
+            self._publish_to_sonic(action)
         else:
             stale_action = self._stale_mode.tick()
-            self._send_to_bridge(stale_action if stale_action is not None else NOOP_ACTION)
+            self._publish_to_sonic(stale_action if stale_action is not None else NOOP_ACTION)
 
     def destroy_node(self):
         self._active_mode.deactivate()
         self._stale_mode.deactivate()
-        if self._sock:
-            self._sock.close()
         super().destroy_node()
 
 

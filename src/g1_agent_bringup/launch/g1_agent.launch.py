@@ -1,55 +1,65 @@
+import os
+
+from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.substitutions import LaunchConfiguration, PythonExpression
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch_xml.launch_description_sources import XMLLaunchDescriptionSource
-from launch_ros.actions import SetParameter
-from ament_index_python.packages import get_package_share_directory
-import os
+from launch.conditions import UnlessCondition
+from launch_ros.actions import Node, SetParameter
 
 
 def generate_launch_description():
-    agent_log_only_arg = DeclareLaunchArgument(
-        'agent_log_only', default_value='false',
-        description='Suppress non-agent node output (set to true for cleaner agent logs)'
-    )
+    nav_share = get_package_share_directory("g1_navigation")
+    motion_share = get_package_share_directory("g1_motion_modes")
+    brain_share = get_package_share_directory("g1_agent_brain")
+
+    sim_arg = DeclareLaunchArgument(
+        "sim", default_value="false",
+        description="Run against Isaac Sim (use_sim_time, skip hardware drivers)")
+
+    sonic_interface_arg = DeclareLaunchArgument(
+        "sonic_interface", default_value="enp37s0f0",
+        description="Network interface for SONIC DDS communication")
+
+    sim = LaunchConfiguration("sim")
 
     nav_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
-            os.path.join(
-                get_package_share_directory("g1_navigation"),
-                "launch", "g1_nav.launch.py"
-            )
-        )
+            os.path.join(nav_share, "launch", "g1_nav.launch.py")
+        ),
+        launch_arguments={"sim": sim}.items(),
     )
 
     motion_launch = IncludeLaunchDescription(
-        XMLLaunchDescriptionSource(
-            os.path.join(
-                get_package_share_directory("g1_motion_modes"),
-                "launch", "motion_modes.launch.xml"
-            )
-        )
+        PythonLaunchDescriptionSource(
+            os.path.join(motion_share, "launch", "motion_modes.launch.py")
+        ),
+        launch_arguments={"sonic_interface": LaunchConfiguration("sonic_interface")}.items(),
     )
 
     agent_launch = IncludeLaunchDescription(
         XMLLaunchDescriptionSource(
-            os.path.join(
-                get_package_share_directory("g1_agent_brain"),
-                "launch", "agent.launch.xml"
-            )
+            os.path.join(brain_share, "launch", "agent.launch.xml")
         )
     )
 
+    foxglove = Node(
+        package="foxglove_bridge",
+        executable="foxglove_bridge",
+        name="foxglove_bridge",
+        output="log",
+        arguments=["--ros-args", "--log-level", "FATAL"],
+        condition=UnlessCondition(sim),
+    )
+
     return LaunchDescription([
-        # NOTE (2026-06-01): Force sim time for Isaac Sim integration. The sim
-        # publishes /clock and all agent nodes consume it, so RGB/depth/LiDAR/TF
-        # timestamps stay coherent even if the sim runs slower than real-time.
-        # This propagates to every node in the included launches (nav/motion/agent).
-        # UNTESTED so far — if SLAM/TF timing misbehaves this is the first knob to
-        # debug; set value=False to revert to wall-clock time for the real robot.
-        SetParameter(name='use_sim_time', value=True),
-        agent_log_only_arg,
+        sim_arg,
+        sonic_interface_arg,
+        SetParameter(name="use_sim_time", value=PythonExpression(["'", sim, "' == 'true'"])),
         nav_launch,
         motion_launch,
         agent_launch,
+        foxglove,
     ])

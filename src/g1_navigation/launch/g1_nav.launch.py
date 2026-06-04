@@ -1,24 +1,44 @@
+import os
+
+from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.conditions import IfCondition, UnlessCondition
+from launch.substitutions import LaunchConfiguration
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch_ros.actions import Node
-from ament_index_python.packages import get_package_share_directory
-import os
 
 
 def generate_launch_description():
     g1_nav_share = get_package_share_directory("g1_navigation")
 
+    sim_arg = DeclareLaunchArgument("sim", default_value="false")
+    sim = LaunchConfiguration("sim")
+
     livox_mid360_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             os.path.join(g1_nav_share, "launch", "livox_mid360.launch.py")
-        )
+        ),
+        condition=UnlessCondition(sim),
     )
 
     realsense_d435i_launch = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             os.path.join(g1_nav_share, "launch", "realsense_d435i.launch.py")
-        )
+        ),
+        condition=UnlessCondition(sim),
+    )
+
+    # The realsense driver publishes d435_link -> camera_color_optical_frame at runtime.
+    # In sim the driver isn't running, so we publish this static TF ourselves.
+    # d435_link (ROS body, x-fwd) -> camera_color_optical_frame (z-fwd, x-right, y-down)
+    cam_optical_tf = Node(
+        package="tf2_ros", executable="static_transform_publisher",
+        name="d435_optical_tf", output="log",
+        parameters=[{"use_sim_time": False}],
+        arguments=["0", "0", "0", "-0.5", "0.5", "-0.5", "0.5",
+                   "d435_link", "camera_color_optical_frame"],
+        condition=IfCondition(sim),
     )
 
     robot_state = IncludeLaunchDescription(
@@ -40,16 +60,11 @@ def generate_launch_description():
     )
 
     return LaunchDescription([
+        sim_arg,
         robot_state,
         realsense_d435i_launch,
         livox_mid360_launch,
+        cam_optical_tf,
         rtabmap_launch,
         nav2point_launch,
-        Node(
-            package='foxglove_bridge',
-            executable='foxglove_bridge',
-            name='foxglove_bridge',
-            output='log',
-            arguments=['--ros-args', '--log-level', 'FATAL'],
-        ),
     ])

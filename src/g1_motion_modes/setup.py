@@ -14,7 +14,7 @@ setup(
         (os.path.join('share', package_name, 'launch'), glob("launch/*")),
         (os.path.join('share', package_name, 'config'), glob("config/*")),
     ],
-    install_requires=['setuptools'],
+    install_requires=['setuptools', 'msgpack'],
     zip_safe=True,
     maintainer='engram',
     maintainer_email='engram@todo.todo',
@@ -23,6 +23,7 @@ setup(
     entry_points={
         'console_scripts': [
             'motion_mode_manager = g1_motion_modes.manager_node:main',
+            'sonic_state_bridge = g1_motion_modes.sonic_state_bridge:main',
         ],
     },
 )

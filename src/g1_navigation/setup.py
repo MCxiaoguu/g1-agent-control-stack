@@ -31,7 +31,6 @@ setup(
     entry_points={
         'console_scripts': [
             'dijkstra_planner = g1_navigation.dijkstra_planner:main',
-            'nav2point = g1_navigation.nav2point:main',
             'pixel_to_pose = g1_navigation.pixel_to_pose:main',
         ],
     },

@@ -2,10 +2,8 @@
 
 
 NOOP_ACTION = {
-    "lx": 0.0,
-    "ly": 0.0,
-    "rx": 0.0,
-    "ry": 0.0,
+    "navigate_cmd": [0.0, 0.0, 0.0],
+    "base_height_command": 0.78,
 }
 
 

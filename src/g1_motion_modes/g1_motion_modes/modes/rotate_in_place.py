@@ -5,7 +5,7 @@ import math
 import rclpy
 import tf2_ros
 
-from g1_motion_modes.base import MotionModeBase
+from g1_motion_modes.base import NOOP_ACTION, MotionModeBase
 
 
 class RotateInPlace(MotionModeBase):
@@ -90,11 +90,10 @@ class RotateInPlace(MotionModeBase):
 
         if abs(math.degrees(yaw_err)) < self._TOLERANCE_DEG:
             self._finished = True
-            return {"lx": 0.0, "ly": 0.0, "rx": 0.0, "ry": 0.0}
+            return NOOP_ACTION.copy()
 
         wz = max(-self._WZ_LIM, min(self._WZ_LIM, self._YAW_KP * yaw_err))
-        rx = max(-1.0, min(1.0, -wz / self._WZ_LIM))
-        return {"lx": 0.0, "ly": 0.0, "rx": rx, "ry": 0.0}
+        return {"navigate_cmd": [0.0, 0.0, wz], "base_height_command": 0.78}
 
     def is_finished(self) -> bool:
         return self._finished

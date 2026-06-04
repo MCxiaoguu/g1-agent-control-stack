@@ -62,10 +62,10 @@ def generate_launch_description():
         XMLLaunchDescriptionSource(os.path.join(brain_share, "launch", "agent.launch.xml")),
         condition=IfCondition(LaunchConfiguration("agent")))
 
-    foxglove = Node(
-        package="foxglove_bridge", executable="foxglove_bridge",
-        name="foxglove_bridge", output="log",
-        arguments=["--ros-args", "--log-level", "FATAL"])
+    # foxglove = Node(
+    #     package="foxglove_bridge", executable="foxglove_bridge",
+    #     name="foxglove_bridge", output="log",
+    #     arguments=["--ros-args", "--log-level", "FATAL"])
 
     # The sim g1.usd has a single torso_joint (not the URDF's waist_yaw/roll/pitch), so it
     # never publishes those joint states and robot_state_publisher CANNOT build the chain
@@ -92,5 +92,5 @@ def generate_launch_description():
         nav2point,
         motion,
         agent,
-        foxglove,
+        # foxglove,
     ])

@@ -1,5 +1,3 @@
 motion_mode_manager:
   ros__parameters:
-    bridge_host: "127.0.0.1"
-    bridge_port: 9876
-    control_rate_hz: 20.0
+    control_rate_hz: 50.0

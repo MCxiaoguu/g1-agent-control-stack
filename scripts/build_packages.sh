@@ -10,9 +10,9 @@ source /opt/ros/humble/setup.bash
 colcon build --packages-select g1_agent_msgs --cmake-args -DPython3_EXECUTABLE=/usr/bin/python3
 source install/setup.bash
 
-# build livox
+# build livox (build.sh copies package_ROS2.xml → package.xml and runs colcon)
 ldconfig
-colcon build --packages-select livox_ros_driver2 --cmake-args -DROS_EDITION=ROS2 -DDISTRO_ROS=humble -DPython3_EXECUTABLE=/usr/bin/python3
+cd src/livox_ros_driver2 && bash build.sh humble && cd ../..
 source install/setup.bash
 
 # build remaining packages (no rebuild needed for python edits after this)
