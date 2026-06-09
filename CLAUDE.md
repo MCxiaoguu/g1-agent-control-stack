@@ -75,6 +75,14 @@
 - Aim for high test coverage (90-100%).
 - Avoid using arbitrary sleeps in tests, as they can make tests non-deterministic and flaky. Instead of sleeping to wait for a ROS message, use synchronization mechanisms or wait for the expected result with a proper timeout.
 
+DEBUGGING ROBOT BEHAVIOR:
+When a robot does something unexpected, verify the following IN ORDER before forming hypotheses:
+1. Are the commanded values correct per-joint? Print target vs current per NAMED joint on the first tick. Compare against known expected values. Joint mapping bugs are instantly visible this way.
+2. Are all required communication topics being published? Check what the consumer expects vs what you provide.
+3. Are the gains appropriate for the deployment context? Training gains and deployment gains may differ (e.g. MuJoCo WBC MOTOR_KP uses 250 for waist, not the 28.5 from training actuator config).
+
+For joint mapping tables: compute them from joint name strings at runtime rather than hardcoding index arrays. Add a startup assertion that validates the mapping.
+
 IMPLEMENTATION RULES:
 Strict have import only on the top of the file. no if-based of try-execept based import. 
 Double check the safety considering any default scenario. 
