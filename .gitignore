@@ -14,3 +14,14 @@ artifacts/memory/*
 models/*
 notebooks
 TensorRT-*.tar.gz
+*.png
+# arm64 build trees parked during the x86 rebuild (engram-agent-sonic container)
+*_arm64.bak/
+
+# runtime logs / debug captures (live runs write these at repo root)
+/.nav.log
+/_*.log
+/_*.png
+
+# runtime junk dir recreated by the brain (misconfigured relative path)
+/g1-agent/
