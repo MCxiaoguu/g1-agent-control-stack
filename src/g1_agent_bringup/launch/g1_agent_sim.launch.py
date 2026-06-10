@@ -52,20 +52,19 @@ def generate_launch_description():
 
     rtab = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(os.path.join(nav_share, "launch", "rtab.launch.py")),
-        # Sim publishes exact /rtabmap/odom + odom->pelvis TF -> skip icp_odometry.
-        launch_arguments={"use_external_odom": "true"}.items())
+        launch_arguments={"use_external_odom": "false"}.items())
     nav2point = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(os.path.join(nav_share, "launch", "nav2point.launch.py")))
     motion = IncludeLaunchDescription(
-        XMLLaunchDescriptionSource(os.path.join(motion_share, "launch", "motion_modes.launch.xml")))
+        PythonLaunchDescriptionSource(os.path.join(motion_share, "launch", "motion_modes.launch.py")))
     agent = IncludeLaunchDescription(
         XMLLaunchDescriptionSource(os.path.join(brain_share, "launch", "agent.launch.xml")),
         condition=IfCondition(LaunchConfiguration("agent")))
 
-    # foxglove = Node(
-    #     package="foxglove_bridge", executable="foxglove_bridge",
-    #     name="foxglove_bridge", output="log",
-    #     arguments=["--ros-args", "--log-level", "FATAL"])
+    foxglove = Node(
+        package="foxglove_bridge", executable="foxglove_bridge",
+        name="foxglove_bridge", output="log",
+        arguments=["--ros-args", "--log-level", "FATAL"])
 
     # The sim g1.usd has a single torso_joint (not the URDF's waist_yaw/roll/pitch), so it
     # never publishes those joint states and robot_state_publisher CANNOT build the chain
@@ -92,5 +91,5 @@ def generate_launch_description():
         nav2point,
         motion,
         agent,
-        # foxglove,
+        foxglove,
     ])

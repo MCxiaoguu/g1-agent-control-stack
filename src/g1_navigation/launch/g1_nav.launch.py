@@ -6,7 +6,7 @@ from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.conditions import IfCondition, UnlessCondition
 from launch.substitutions import LaunchConfiguration
 from launch.launch_description_sources import PythonLaunchDescriptionSource
-from launch_ros.actions import Node
+from launch_ros.actions import Node, SetParameter
 
 
 def generate_launch_description():
@@ -59,8 +59,13 @@ def generate_launch_description():
         )
     )
 
+    use_sim_time = SetParameter(
+        name="use_sim_time", value=True, condition=IfCondition(sim)
+    )
+
     return LaunchDescription([
         sim_arg,
+        use_sim_time,
         robot_state,
         realsense_d435i_launch,
         livox_mid360_launch,
