@@ -34,6 +34,7 @@ class WBCDrive(Node):
         self._phases = phases
         self._start_delay = start_delay
         self._t0 = time.monotonic()
+        self._matched = False
         self._toggled = False
         self._phase_logged = -1
         self._done_logged = False
@@ -54,6 +55,15 @@ class WBCDrive(Node):
         self._pub.publish(m)
 
     def _tick(self):
+        # Hold the schedule until the binary's subscription is matched —
+        # otherwise the single edge-triggered toggle can be published into the
+        # void during DDS discovery (volatile durability: no replay).
+        if not self._matched:
+            if self._pub.get_subscription_count() == 0:
+                self._t0 = time.monotonic()
+                return
+            self._matched = True
+            print("subscriber matched — schedule starts now", flush=True)
         t = time.monotonic() - self._t0
         if t < self._start_delay:
             self._send(0, 0, 0, 0.78, 0)               # establish link, policy idle
