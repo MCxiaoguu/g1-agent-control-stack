@@ -57,7 +57,9 @@ class MotionModeManager(Node):
         payload = {k: v for k, v in action.items() if v is not None}
         payload.setdefault("locomotion_mode", 0)
         msg = ByteMultiArray()
-        msg.data = list(msgpack.packb(payload))
+        # rosidl requires each element to be a 1-byte bytes object; a list of
+        # ints fails its type assert (on humble x86 at least).
+        msg.data = [bytes([b]) for b in msgpack.packb(payload)]
         self._sonic_pub.publish(msg)
 
     def _discover_modes(self):

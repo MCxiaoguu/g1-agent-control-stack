@@ -41,6 +41,13 @@ def generate_launch_description():
 
     agent_arg = DeclareLaunchArgument("agent", default_value="false",
                                       description="Start the LLM agent_node (needs GEMINI_API_KEY)")
+    sonic_interface_arg = DeclareLaunchArgument(
+        "sonic_interface", default_value="enp37s0f0",
+        description="Network interface for the SONIC binary's DDS")
+    sonic_binary_arg = DeclareLaunchArgument(
+        "sonic_binary", default_value="/opt/sonic/g1_deploy_onnx_ref",
+        description="SONIC deploy binary (use g1_deploy_onnx_ref_simclock + "
+                    "SIM_CLOCK_SHM env for sim-time pacing)")
 
     robot_state = Node(
         package="robot_state_publisher",
@@ -56,7 +63,11 @@ def generate_launch_description():
     nav2point = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(os.path.join(nav_share, "launch", "nav2point.launch.py")))
     motion = IncludeLaunchDescription(
-        PythonLaunchDescriptionSource(os.path.join(motion_share, "launch", "motion_modes.launch.py")))
+        PythonLaunchDescriptionSource(os.path.join(motion_share, "launch", "motion_modes.launch.py")),
+        launch_arguments={
+            "sonic_interface": LaunchConfiguration("sonic_interface"),
+            "sonic_binary": LaunchConfiguration("sonic_binary"),
+        }.items())
     agent = IncludeLaunchDescription(
         XMLLaunchDescriptionSource(os.path.join(brain_share, "launch", "agent.launch.xml")),
         condition=IfCondition(LaunchConfiguration("agent")))
@@ -85,6 +96,8 @@ def generate_launch_description():
     return LaunchDescription([
         SetParameter(name="use_sim_time", value=True),
         agent_arg,
+        sonic_interface_arg,
+        sonic_binary_arg,
         robot_state,
         cam_optical_tf,
         rtab,

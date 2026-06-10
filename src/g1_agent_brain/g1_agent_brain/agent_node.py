@@ -123,9 +123,9 @@ class AgentNode(Node):
 
         try:
             self._tts = TextToSpeech(dds_interface=dds_interface)
-            self.get_logger().info("TTS initialized (DDS interface: %s)", dds_interface or "default")
+            self.get_logger().info("TTS initialized (DDS interface: %s)" % (dds_interface or "default"))
         except Exception as e:
-            self.get_logger().warn("TTS initialization failed: %s — speech disabled", e)
+            self.get_logger().warn("TTS initialization failed: %s — speech disabled" % e)
             self._tts = None
 
         use_dummy = self.get_parameter('dummy_planner').get_parameter_value().bool_value
