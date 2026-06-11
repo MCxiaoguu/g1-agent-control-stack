@@ -22,7 +22,7 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
+from launch.actions import DeclareLaunchArgument, ExecuteProcess, IncludeLaunchDescription
 from launch.conditions import IfCondition
 from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import Command, LaunchConfiguration
@@ -57,9 +57,18 @@ def generate_launch_description():
         parameters=[{"robot_description": robot_description, "publish_frequency": 50.0}],
     )
 
+    # ICP odometry cannot track yaw through SONIC's dynamic gait in sim
+    # (measured ~10°/s while the robot spun at 30°/s — the heading loop never
+    # closes and navigation limit-cycles). Use the sim's ground-truth odom
+    # instead: gt_odom_bridge republishes /sim/ground_truth_odom as
+    # /rtabmap/odom + the odom->pelvis TF that icp_odometry would provide.
     rtab = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(os.path.join(nav_share, "launch", "rtab.launch.py")),
-        launch_arguments={"use_external_odom": "false"}.items())
+        launch_arguments={"use_external_odom": "true"}.items())
+    gt_odom_bridge = ExecuteProcess(
+        cmd=["python3", "/ros2_ws/scripts/gt_odom_bridge.py",
+             "--ros-args", "-p", "use_sim_time:=true"],
+        output="log")
     nav2point = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(os.path.join(nav_share, "launch", "nav2point.launch.py")))
     motion = IncludeLaunchDescription(
@@ -110,6 +119,7 @@ def generate_launch_description():
         robot_state,
         cam_optical_tf,
         lidar_flip_tf,
+        gt_odom_bridge,
         rtab,
         nav2point,
         motion,

@@ -300,6 +300,12 @@ class AgentNode(Node):
         with self._hl_future_lock:
             if self._hl_future is not None:
                 return
+        # Idle gate: with no active subtask and no new user input, an
+        # auto-replan only makes the LLM re-announce the finished objective
+        # every cycle, forever. New input and subtask completion both
+        # trigger planning through _input_tick, so chains still advance.
+        if self._memory.get("active_subtask") is None:
+            return
         self._start_planner_future(audio_bytes=b"")
 
     # --- high-level input tick ---

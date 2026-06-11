@@ -50,9 +50,11 @@ class ToggleKeeper(Node):
             print("[keeper] subscriber matched — streaming NOOPs", flush=True)
 
         # The binary subscribes with QoS depth=1 and services the topic at
-        # ~10Hz; a toggle followed by 50Hz NOOPs gets overwritten before it
-        # is read. Go quiet for 0.5s after the toggle so it survives in the
-        # depth-1 history slot (goal timeout is 1 sim-s, so the gap is safe).
+        # only ~5-10Hz (spin_some runs in its Input loop, slower in wall
+        # time at rtf<1); a toggle followed by NOOPs gets overwritten
+        # before it is read. Go quiet for 2s after the toggle so it
+        # survives in the depth-1 history slot — a brief goal gap is fine
+        # (verified: control engages from a single toggle on a quiet topic).
         if self._quiet_ticks > 0:
             self._quiet_ticks -= 1
             return
@@ -61,8 +63,8 @@ class ToggleKeeper(Node):
         if os.path.exists(SEND_TOGGLE):
             os.remove(SEND_TOGGLE)
             toggle = True
-            self._quiet_ticks = int(0.5 * RATE_HZ)
-            print("[keeper] >>> toggle_policy_action=True sent (0.5s quiet)", flush=True)
+            self._quiet_ticks = int(2.0 * RATE_HZ)
+            print("[keeper] >>> toggle_policy_action=True sent (2s quiet)", flush=True)
 
         payload = {
             "navigate_cmd": [0.0, 0.0, 0.0],
