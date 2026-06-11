@@ -18,8 +18,9 @@ BIN=${SONIC_BIN:-/opt/sonic/g1_deploy_onnx_ref_simclock}
 
 source /opt/ros/humble/setup.bash
 export RMW_IMPLEMENTATION=rmw_fastrtps_cpp
-# The sim publishes /clock on domain 0; pin it here.
-export ROS_DOMAIN_ID=0
+# Match the sim's /clock domain (default 0; override to run isolated from a
+# parallel sim pipeline on the same host).
+export ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}
 # Keep TRT/ONNX inference off the GPU Isaac renders on (host has 3).
 export CUDA_VISIBLE_DEVICES=${SONIC_GPU:-1}
 export LD_LIBRARY_PATH="/opt/sonic/lib:/cyclonedds/install/lib:/opt/TensorRT/lib:/opt/onnxruntime/lib:/usr/local/cuda/lib64:${LD_LIBRARY_PATH:-}"

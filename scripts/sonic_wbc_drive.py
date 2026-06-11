@@ -13,6 +13,7 @@ then stand. Override with --vx/--walk-secs/--stand-secs.
 from __future__ import annotations
 
 import argparse
+import json
 import time
 
 import msgpack
@@ -248,6 +249,10 @@ def main():
                     help="split each 90deg turn into N bursts with settle pauses")
     ap.add_argument("--pause-secs", type=float, default=1.0,
                     help="step-in-place pause between square segments (settles gait)")
+    ap.add_argument("--phases", type=str, default=None,
+                    help="JSON [[vx,vy,wz,base_height,mode,sim_secs],...] — custom "
+                         "trajectory overriding the built-in stand/walk/stand "
+                         "(e.g. carry demos with squat phases via base_height)")
     ap.add_argument("--rtf", type=float, default=1.0,
                     help="sim real-time factor this run uses. Durations above are "
                          "SIM-seconds; this script runs on the wall clock, so they "
@@ -270,7 +275,10 @@ def main():
 
     bh = args.base_height
     scale = 1.0 / args.rtf
-    if args.square:
+    if args.phases:
+        phases = [(float(vx), float(vy), float(wz), float(p_bh), int(mode), float(dur) * scale)
+                  for vx, vy, wz, p_bh, mode, dur in json.loads(args.phases)]
+    elif args.square:
         pause = (0.0, 0.0, 0.0, bh, args.mode, args.pause_secs * scale)
         burst_secs = args.turn_secs / args.turn_bursts
         phases = [(0.0, 0.0, 0.0, bh, 0, args.stand_secs * scale)]
