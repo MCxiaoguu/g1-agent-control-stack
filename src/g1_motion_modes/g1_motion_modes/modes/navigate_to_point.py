@@ -51,10 +51,19 @@ class NavigateToPoint(MotionModeBase):
     _GOAL_TOLERANCE = 0.50
     _GOAL_YAW_TOLERANCE = 0.7854
     _EXP_GAIN = 0.8
-    _YAW_KP = 1.5
     _VX_LIMIT = 0.6
     _VY_LIMIT = 0.6
-    _WZ_LIMIT = 0.5
+
+    # SONIC integrates commanded wz into a facing-angle target (gamepad
+    # semantics) and the gait chases that target with ~1s of lag, so a
+    # proportional wz controller overshoots through the integrator and
+    # limit-cycles (the robot spins past the goal heading forever). Use
+    # bang-bang with an early cutoff (lead) and hysteresis instead: command
+    # a fixed wz while the error is large, stop early and let the gait
+    # finish the turn, and don't re-engage until the error grows back.
+    _WZ_CMD = 0.4
+    _YAW_LEAD = math.radians(18.0)
+    _YAW_START = math.radians(30.0)
 
     def __init__(self, node, config):
         super().__init__(node, config)
@@ -78,6 +87,7 @@ class NavigateToPoint(MotionModeBase):
 
         self._active = False
         self._goal_reached = False
+        self._turning = False
 
         self._pub_goal = None
         self._pub_marker = None
@@ -129,6 +139,7 @@ class NavigateToPoint(MotionModeBase):
         self._goal_reached = False
         self._path = []
         self._goal_yaw = None
+        self._turning = False
         self._active = True
 
         x = int(params.get("x", 0))
@@ -203,6 +214,18 @@ class NavigateToPoint(MotionModeBase):
         self._goal_yaw = None
         self._goal_reached = False
 
+    def _wz_for_err(self, yaw_err: float) -> float:
+        a = abs(yaw_err)
+        if self._turning:
+            if a <= self._YAW_LEAD:
+                self._turning = False
+                return 0.0
+        else:
+            if a < self._YAW_START:
+                return 0.0
+            self._turning = True
+        return math.copysign(self._WZ_CMD, yaw_err)
+
     def _find_target_point(self):
         """Pure-pursuit lookahead: find the point on the path at _LOOKAHEAD distance ahead."""
         if not self._path:
@@ -253,7 +276,7 @@ class NavigateToPoint(MotionModeBase):
                     self._goal_reached = True
                     return NOOP_ACTION.copy()
                 # Rotate in place to match goal yaw
-                wz = max(-self._WZ_LIMIT, min(self._WZ_LIMIT, self._YAW_KP * goal_yaw_err))
+                wz = self._wz_for_err(goal_yaw_err)
                 return {"navigate_cmd": [0.0, 0.0, wz], "base_height_command": 0.78}
             else:
                 self._goal_reached = True
@@ -269,7 +292,7 @@ class NavigateToPoint(MotionModeBase):
         desired_yaw = math.atan2(dy, dx)
         yaw_err = _wrap_angle(desired_yaw - self._yaw)
 
-        wz = max(-self._WZ_LIMIT, min(self._WZ_LIMIT, self._YAW_KP * yaw_err))
+        wz = self._wz_for_err(yaw_err)
 
         # Scale forward velocity by yaw alignment and distance (exponential approach)
         yaw_factor = max(0.0, 1.0 - abs(yaw_err) / (math.pi / 2.0))

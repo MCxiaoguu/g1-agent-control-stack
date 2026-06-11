@@ -137,7 +137,15 @@ class MotionModeManager(Node):
             return response
 
         self._stale_mode.deactivate()
-        self._stale_mode = self._active_mode
+        if self._active_mode is mode:
+            # Re-activating the running mode (e.g. the agent issues a new
+            # goal): there is no old mode to bridge the transition, and
+            # making the SAME instance stale would deactivate it right
+            # after its first action tick (stale handoff kills the active
+            # mode — one drive command, then NOOPs forever).
+            self._stale_mode = self._no_op
+        else:
+            self._stale_mode = self._active_mode
         self._active_mode = mode
         ok = mode.activate(params)
 

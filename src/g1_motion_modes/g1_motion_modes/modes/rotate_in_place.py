@@ -28,8 +28,12 @@ class RotateInPlace(MotionModeBase):
         "input_schema": parameter_schema,
     }
 
-    _YAW_KP = 1.5
-    _WZ_LIM = 0.5
+    # SONIC integrates commanded wz into a facing-angle target and the gait
+    # chases it with ~1s of lag; proportional wz overshoots through the
+    # integrator and limit-cycles. Bang-bang with an early cutoff instead:
+    # stop commanding once within _LEAD_DEG and let the gait finish the turn.
+    _WZ_CMD = 0.4
+    _LEAD_DEG = 18.0
     _TOLERANCE_DEG = 10.0
 
     def __init__(self, node, config):
@@ -39,6 +43,7 @@ class RotateInPlace(MotionModeBase):
         self._target_yaw = 0.0
         self._active = False
         self._finished = False
+        self._coast_start = None
 
     def _get_current_yaw(self) -> float | None:
         try:
@@ -60,6 +65,7 @@ class RotateInPlace(MotionModeBase):
 
     def activate(self, params: dict) -> bool:
         self._finished = False
+        self._coast_start = None
         self._active = True
 
         degrees = float(params.get("degrees", 0.0))
@@ -87,12 +93,25 @@ class RotateInPlace(MotionModeBase):
             return None
 
         yaw_err = self._angle_diff(self._target_yaw, current_yaw)
+        err_deg = abs(math.degrees(yaw_err))
 
-        if abs(math.degrees(yaw_err)) < self._TOLERANCE_DEG:
+        if err_deg < self._TOLERANCE_DEG:
             self._finished = True
             return NOOP_ACTION.copy()
 
-        wz = max(-self._WZ_LIM, min(self._WZ_LIM, self._YAW_KP * yaw_err))
+        if err_deg < self._LEAD_DEG:
+            # Cut off early and let the gait coast to the target; if it
+            # settles between tolerance and lead, call it done after 3 sim-s
+            # rather than re-engaging (which would limit-cycle).
+            now = self._node.get_clock().now().nanoseconds * 1e-9
+            if self._coast_start is None:
+                self._coast_start = now
+            elif now - self._coast_start > 3.0:
+                self._finished = True
+            return NOOP_ACTION.copy()
+
+        self._coast_start = None
+        wz = math.copysign(self._WZ_CMD, yaw_err)
         return {"navigate_cmd": [0.0, 0.0, wz], "base_height_command": 0.78}
 
     def is_finished(self) -> bool:
