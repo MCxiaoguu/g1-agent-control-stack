@@ -38,9 +38,10 @@ Use the context to generate rich, specific labels. For example:
 - If the user mentioned "lab room", label the door "lab room door" not just "door"
 - If the subtask is "pick up the ball", mark that ball with pin=true
 
-Return format (JSON array, no code fencing):
+Return format (STRICT JSON array, no code fencing):
 [{{"point": [y, x], "label": "<label>", "pin": <true|false>}}]
-Points are in [y, x] format normalized to 0-1000.
+The "point" value MUST be a two-element array [y, x], normalized to 0-1000.
+Every entry MUST include all three keys: "point", "label", "pin".
 If no objects are found, return [].
 """
 
@@ -217,6 +218,12 @@ class SlamDetectionLoop:
         if not text:
             return []
         text = re.sub(r"```[a-z]*\n?", "", text).strip()
+        # gemini-robotics-er often deviates from the requested schema toward
+        # its native pointing syntax; repair the two common malformations:
+        #   {"point": 653, 532, ...}        -> {"point": [653, 532], ...}
+        #   {"point": [..], "forklift", ..} -> {"point": [..], "label": "forklift", ..}
+        text = re.sub(r'"point"\s*:\s*(\d+)\s*,\s*(\d+)', r'"point": [\1, \2]', text)
+        text = re.sub(r'("point"\s*:\s*\[[^\]]*\])\s*,\s*"([^"]+)"\s*,', r'\1, "label": "\2",', text)
         try:
             result = json.loads(text)
             if isinstance(result, list):
