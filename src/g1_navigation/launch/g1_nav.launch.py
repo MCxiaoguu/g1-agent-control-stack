@@ -41,6 +41,18 @@ def generate_launch_description():
         condition=IfCondition(sim),
     )
 
+    # The RTX lidar prim is flipped 180° around X so the scan dome points down.
+    # Publish a static TF from mid360_link to the flipped frame so the point cloud
+    # is interpreted correctly (180° around X = quat xyzw: 1 0 0 0).
+    lidar_flip_tf = Node(
+        package="tf2_ros", executable="static_transform_publisher",
+        name="mid360_flip_tf", output="log",
+        parameters=[{"use_sim_time": False}],
+        arguments=["0", "0", "0", "1", "0", "0", "0",
+                   "mid360_link", "mid360_scan_frame"],
+        condition=IfCondition(sim),
+    )
+
     robot_state = IncludeLaunchDescription(
         PythonLaunchDescriptionSource(
             os.path.join(g1_nav_share, "launch", "robot_state.launch.py")
@@ -70,6 +82,7 @@ def generate_launch_description():
         realsense_d435i_launch,
         livox_mid360_launch,
         cam_optical_tf,
+        lidar_flip_tf,
         rtabmap_launch,
         nav2point_launch,
     ])
