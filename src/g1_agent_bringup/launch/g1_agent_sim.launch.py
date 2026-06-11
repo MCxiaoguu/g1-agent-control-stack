@@ -93,6 +93,15 @@ def generate_launch_description():
         arguments=["0", "0", "0", "-0.5", "0.5", "-0.5", "0.5",
                    "d435_link", "camera_color_optical_frame"])
 
+    # The sim's RTX lidar prim is flipped 180° around X (scan dome down) and
+    # publishes in mid360_scan_frame; bridge it to the URDF's mid360_link.
+    # Same shim as g1_nav.launch.py sim:=true (that file isn't included here).
+    lidar_flip_tf = Node(
+        package="tf2_ros", executable="static_transform_publisher",
+        name="mid360_flip_tf", output="log", parameters=[{"use_sim_time": False}],
+        arguments=["0", "0", "0", "1", "0", "0", "0",
+                   "mid360_link", "mid360_scan_frame"])
+
     return LaunchDescription([
         SetParameter(name="use_sim_time", value=True),
         agent_arg,
@@ -100,6 +109,7 @@ def generate_launch_description():
         sonic_binary_arg,
         robot_state,
         cam_optical_tf,
+        lidar_flip_tf,
         rtab,
         nav2point,
         motion,

@@ -169,7 +169,12 @@ class NavigateToPoint(MotionModeBase):
         self._pub_marker = self._node.create_publisher(Marker, "/pixel_to_pose/marker", QoSProfile(depth=10))
         self._pub_goal.publish(self._goal_pose)
 
-        self._marker_timer = self._node.create_timer(0.1, self._publish_marker)
+        # Reuse one timer across activations: destroy_timer from a callback
+        # races the executor (InvalidHandle -> whole manager process dies).
+        if self._marker_timer is None:
+            self._marker_timer = self._node.create_timer(0.1, self._publish_marker)
+        else:
+            self._marker_timer.reset()
 
         self._node.get_logger().info(
             f"NavigateToPoint: goal at ({self._goal_pose.pose.position.x:.2f}, "
@@ -181,8 +186,6 @@ class NavigateToPoint(MotionModeBase):
         self._active = False
         if self._marker_timer is not None:
             self._marker_timer.cancel()
-            self._node.destroy_timer(self._marker_timer)
-            self._marker_timer = None
         if self._pub_marker is not None:
             m = Marker()
             m.header = Header(stamp=self._node.get_clock().now().to_msg(), frame_id="map")

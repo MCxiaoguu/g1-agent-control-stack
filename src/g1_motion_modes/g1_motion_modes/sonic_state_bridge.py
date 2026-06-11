@@ -66,7 +66,9 @@ class SonicStateBridge(Node):
 
     def _cb_state(self, msg: ByteMultiArray):
         try:
-            payload = msgpack.unpackb(bytes(msg.data), raw=False)
+            # rosidl delivers ByteMultiArray data as a list of 1-byte bytes
+            # objects; bytes(list_of_bytes) raises, join instead.
+            payload = msgpack.unpackb(b"".join(msg.data), raw=False)
         except Exception as e:
             self.get_logger().warn(f"Failed to unpack state message: {e}", throttle_duration_sec=5.0)
             return
